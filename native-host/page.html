@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>局域网传输</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f0f0f; color: #e0e0e0; height: 100dvh; display: flex; flex-direction: column; }
+header { padding: 10px 12px; background: #1a1a1a; border-bottom: 1px solid #333; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: #555; flex-shrink: 0; }
+.status-dot.on { background: #4ade80; box-shadow: 0 0 6px #4ade80; }
+h1 { font-size: 15px; font-weight: 600; }
+#device-count { font-size: 12px; color: #aaa; background: #2a2a2a; padding: 3px 8px; border-radius: 10px; cursor: pointer; }
+#device-count:hover { background: #333; }
+.header-btns { margin-left: auto; display: flex; gap: 6px; }
+.header-btns button { background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
+.header-btns button:hover { background: #333; }
+#device-bar { padding: 6px 12px; background: #161616; border-bottom: 1px solid #2a2a2a; display: none; flex-wrap: wrap; gap: 6px; }
+#device-bar.show { display: flex; }
+.chip { font-size: 11px; background: #1e3a5f; color: #93c5fd; padding: 3px 8px; border-radius: 10px; }
+.chip.me { background: #14532d; color: #86efac; }
+#messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.sys { align-self: center; font-size: 11px; color: #888; background: #222; padding: 3px 10px; border-radius: 10px; }
+.msg { max-width: 85%; padding: 4px 10px; border-radius: 12px; font-size: 14px; line-height: 1.4; word-break: break-word; display: flex; flex-direction: column; gap: 2px; }
+.msg.sent { align-self: flex-end; background: #1e3a5f; color: #dbeafe; border-bottom-right-radius: 4px; }
+.msg.recv { align-self: flex-start; background: #2a2a2a; color: #e0e0e0; border-bottom-left-radius: 4px; }
+.msg .who { font-size: 10px; color: #9ca3af; }
+.msg .txt { white-space: pre-wrap; }
+.msg .meta { font-size: 10px; color: #9ca3af; align-self: flex-end; }
+.file-box { display: flex; align-items: center; gap: 10px; padding: 6px 2px; }
+.file-icon { font-size: 28px; }
+.file-name { font-size: 13px; font-weight: 600; word-break: break-all; }
+.file-size { font-size: 11px; color: #9ca3af; }
+.img-preview { max-width: 240px; max-height: 240px; border-radius: 8px; object-fit: cover; cursor: pointer; display: block; margin: 2px 0; }
+.img-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 40; cursor: zoom-out; }
+.img-overlay.show { display: flex; }
+.img-overlay img { max-width: 92vw; max-height: 88vh; border-radius: 8px; }
+.img-cap { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 13px; background: rgba(0,0,0,.6); padding: 6px 12px; border-radius: 8px; }
+/* 微信式长按菜单 */
+.ctx-menu { position: fixed; z-index: 50; background: #2c2c2c; border: 1px solid #555; border-radius: 10px; padding: 4px; display: none; flex-direction: column; min-width: 130px; box-shadow: 0 8px 32px rgba(0,0,0,.5); }
+.ctx-menu.show { display: flex; }
+.ctx-menu button { background: none; border: none; color: #e0e0e0; font-size: 14px; padding: 10px 14px; border-radius: 6px; cursor: pointer; text-align: left; }
+.ctx-menu button:hover, .ctx-menu button:active { background: #3a3a3a; }
+.ctx-menu button.danger { color: #f87171; }
+.msg-bubble { cursor: context-menu; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.msg-bubble.longpress { outline: 2px solid rgba(59,130,246,.7); }
+
+.dl-btn { background: #3b82f6; color: #fff; border: none; border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer; text-decoration: none; }
+.dl-btn:active { background: #2563eb; }
+#input-row { padding: 10px 12px; background: #1a1a1a; border-top: 1px solid #333; display: flex; gap: 8px; align-items: flex-end; }
+#text { flex: 1; background: #2a2a2a; border: 1px solid #444; border-radius: 8px; padding: 10px 12px; color: #fff; font-size: 15px; outline: none; resize: none; max-height: 100px; font-family: inherit; }
+#text:focus { border-color: #3b82f6; }
+.icon-btn { background: #2a2a2a; border: 1px solid #444; color: #ddd; border-radius: 8px; width: 40px; height: 42px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
+.icon-btn:hover { background: #333; }
+#send { background: #3b82f6; color: #fff; border: none; border-radius: 8px; padding: 0 18px; height: 42px; font-size: 14px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
+#send:active { background: #2563eb; }
+#send:disabled { background: #555; }
+.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; align-items: center; justify-content: center; z-index: 20; padding: 20px; }
+.overlay.show { display: flex; }
+.modal { background: #1f1f1f; border: 1px solid #444; border-radius: 12px; padding: 20px; max-width: 360px; width: 100%; text-align: center; }
+.modal h2 { font-size: 16px; margin-bottom: 12px; }
+.modal img { width: 220px; height: 220px; border-radius: 8px; background: #fff; }
+.modal .url { font-size: 13px; color: #93c5fd; word-break: break-all; margin: 12px 0; }
+.modal button { background: #3b82f6; color: #fff; border: none; border-radius: 8px; padding: 8px 20px; font-size: 14px; cursor: pointer; margin: 4px; }
+.modal button.ghost { background: #333; }
+.modal .dev-list { text-align: left; font-size: 13px; line-height: 2; }
+#toast { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 30; }
+#conn-banner { background: #7f1d1d; color: #fecaca; font-size: 12px; text-align: center; padding: 6px; display: none; }
+#conn-banner.show { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="status-dot" id="dot"></div>
+  <h1>局域网传输</h1>
+  <span id="device-count" title="点击查看设备列表">📱 0 台设备</span>
+  <div class="header-btns">
+    <button id="qr-btn" style="display:none">📷 扫码</button>
+    <button id="clear-btn">清空</button>
+  </div>
+</header>
+<div id="device-bar"></div>
+<div id="conn-banner">连接已断开，正在重连…（消息保存在服务端，恢复后不会丢失）</div>
+<div id="messages"></div>
+
+<!-- 长按菜单（微信风格） -->
+<div class="ctx-menu" id="ctx-menu"></div>
+<!-- 图片全屏预览 -->
+<div class="img-overlay" id="img-overlay"><img id="img-overlay-img" alt="图片预览"><div class="img-cap" id="img-cap"></div></div>
+<div id="input-row">
+  <input type="file" id="file-input" style="display:none" multiple>
+  <button class="icon-btn" id="file-btn" title="发送文件">📎</button>
+  <textarea id="text" placeholder="输入消息…（Enter 发送）" rows="1" maxlength="5000"></textarea>
+  <button id="send">发送</button>
+</div>
+
+<div class="overlay" id="qr-modal">
+  <div class="modal">
+    <h2>📷 手机扫码打开</h2>
+    <img id="qr-img" alt="二维码">
+    <div class="url" id="qr-url"></div>
+    <button id="qr-copy">复制地址</button>
+    <button class="ghost" data-close="qr-modal">关闭</button>
+  </div>
+</div>
+
+<div class="overlay" id="dev-modal">
+  <div class="modal">
+    <h2>已接入设备</h2>
+    <div class="dev-list" id="dev-list"></div>
+    <button class="ghost" data-close="dev-modal" style="margin-top:12px">关闭</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const dot = $('dot'), msgs = $('messages'), input = $('text'), sendBtn = $('send'),
+      overlay_Qr = $('qr-modal'), devBar = $('device-bar');
+let ws, selfId = null, reconnectTimer = null, devices = [];
+const LS_KEY = 'lan-transfer-cache';
+
+function toast(t) {
+  const el = $('toast');
+  el.textContent = t; el.style.display = 'block';
+  clearTimeout(el._t); el._t = setTimeout(() => el.style.display = 'none', 2000);
+}
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+}
+function saveCache(list) {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(list.slice(-200))); } catch (e) {}
+}
+function loadCache() {
+  try { return JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (e) { return []; }
+}
+
+function renderDevices() {
+  $('device-count').textContent = `📱 ${devices.length} 台设备`;
+  devBar.innerHTML = '';
+  devices.forEach(d => {
+    const c = document.createElement('span');
+    c.className = 'chip' + (d.id === selfId ? ' me' : '');
+    c.textContent = (d.id === selfId ? '● ' : '') + d.name + (d.id === selfId ? '（我）' : '');
+    devBar.appendChild(c);
+  });
+  $('dev-list').innerHTML = devices.length
+    ? devices.map(d => `🟢 ${d.name} <span style="color:#888">(${d.id})</span>${d.id === selfId ? ' ← 你' : ''}`).join('<br>')
+    : '暂无设备接入';
+}
+
+function renderMsg(m) {
+  if (m.kind === 'file') {
+    const div = document.createElement('div');
+    div.className = 'msg ' + (m.senderId === selfId ? 'sent' : 'recv');
+    // 图片：纯图片气泡（跟微信一样，无文字、无下载按钮、无文件名/大小信息）；点击放大，长按菜单下载
+    if (m.isImage) {
+      div.innerHTML = `<span class="who">${m.senderName} · ${fmtTime(m.ts)}</span>
+        <img class="img-preview msg-bubble" src="${m.url}" data-full="${m.url}" alt="图片">`;
+      const img = div.querySelector('.img-preview');
+      img.onclick = () => {
+        $('img-overlay-img').src = img.dataset.full || img.src;
+        $('img-cap').textContent = m.filename;
+        $('img-overlay').classList.add('show');
+      };
+    } else {
+      div.innerHTML = `<span class="who">${m.senderName} · ${fmtTime(m.ts)}</span>
+        <div class="file-box"><span class="file-icon">📄</span>
+          <div><div class="file-name"></div><div class="file-size">${m.sizeText}</div></div>
+          <a class="dl-btn" href="${m.url}" download="${encodeURIComponent(m.filename)}">下载</a>
+        </div>`;
+      div.querySelector('.file-name').textContent = m.filename;
+    }
+    attachCtxMenu(div, m);
+    msgs.appendChild(div);
+  } else {
+    const div = document.createElement('div');
+    div.className = 'msg ' + (m.senderId === selfId ? 'sent' : 'recv');
+    div.innerHTML = `<span class="who">${m.senderName} · ${fmtTime(m.ts)}</span><span class="txt msg-bubble"></span><span class="meta">${fmtTime(m.ts)}</span>`;
+    div.querySelector('.txt').textContent = m.text;
+    attachCtxMenu(div, m);
+    msgs.appendChild(div);
+  }
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+// 微信式长按菜单：右键 / 长按消息气泡弹出操作菜单
+const ctxMenu = $('ctx-menu');
+let ctxTimer = null;
+function attachCtxMenu(el, m) {
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    showCtxMenu(e.clientX, e.clientY, m);
+  });
+  el.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    const x = t.clientX, y = t.clientY;
+    el.classList.add('longpress');
+    ctxTimer = setTimeout(() => { el.classList.remove('longpress'); showCtxMenu(x, y, m); }, 500);
+  }, { passive: true });
+  el.addEventListener('touchend', () => { el.classList.remove('longpress'); clearTimeout(ctxTimer); }, { passive: true });
+  el.addEventListener('touchmove', () => { el.classList.remove('longpress'); clearTimeout(ctxTimer); }, { passive: true });
+}
+function showCtxMenu(x, y, m) {
+  ctxMenu.innerHTML = '';
+  const add = (label, fn, cls) => {
+    const b = document.createElement('button');
+    if (cls) b.className = cls;
+    b.textContent = label;
+    b.onclick = () => { hideCtxMenu(); fn(); };
+    ctxMenu.appendChild(b);
+  };
+  if (m.kind === 'text') add('📋 复制', () => copyText(m.text, null));
+  else if (m.isImage) {
+    add('🖼️ 查看原图', () => {
+      $('img-overlay-img').src = m.url;
+      $('img-cap').textContent = m.filename;
+      $('img-overlay').classList.add('show');
+    });
+    add('⬇️ 保存图片', () => { const a = document.createElement('a'); a.href = m.url; a.download = m.filename; a.click(); });
+  } else {
+    add('⬇️ 下载文件', () => { const a = document.createElement('a'); a.href = m.url; a.download = m.filename; a.click(); });
+  }
+  add('🔗 复制链接', () => copyText(location.origin + m.url, null));
+  add('✕ 关闭', () => {}, 'danger');
+  ctxMenu.classList.add('show');
+  // 限制在视口内
+  const r = ctxMenu.getBoundingClientRect();
+  let left = x, top = y;
+  if (left + r.width > innerWidth - 8) left = innerWidth - r.width - 8;
+  if (top + r.height > innerHeight - 8) top = innerHeight - r.height - 8;
+  ctxMenu.style.left = Math.max(8, left) + 'px';
+  ctxMenu.style.top = Math.max(8, top) + 'px';
+}
+function hideCtxMenu() { ctxMenu.classList.remove('show'); }
+document.addEventListener('click', (e) => { if (!ctxMenu.contains(e.target)) hideCtxMenu(); });
+document.addEventListener('scroll', hideCtxMenu, true);
+$('img-overlay').onclick = () => $('img-overlay').classList.remove('show');
+
+function renderSys(text) {
+  const div = document.createElement('div');
+  div.className = 'sys';
+  div.textContent = text;
+  msgs.appendChild(div);
+  msgs.scrollTop = msgs.scrollHeight;
+}
+
+function copyText(text, btn) {
+  const done = () => { if (btn) { btn.textContent = '✓ 已复制'; setTimeout(() => btn.textContent = '复制', 1500); } toast('已复制'); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fallbackCopy(text, done));
+  } else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); done(); } catch (e) { toast('复制失败'); }
+  document.body.removeChild(ta);
+}
+
+function connect() {
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(scheme + '//' + location.host + '/ws');
+  ws.onopen = () => {
+    dot.classList.add('on');
+    $('conn-banner').classList.remove('show');
+  };
+  ws.onmessage = (e) => {
+    let data;
+    try { data = JSON.parse(e.data); } catch (err) { return; }
+    if (data.type === 'history') {
+      // 用服务端历史整体重绘 —— 刷新 / 重连后消息不丢
+      selfId = data.selfId;
+      devices = data.devices;
+      // 仅 PC 端显示扫码按钮；二维码用真实 LAN IP（服务端下发的 lanUrl）
+      if (!data.isMobile) {
+        $('qr-btn').style.display = '';
+      } else {
+        $('qr-btn').style.display = 'none';
+      }
+      if (data.lanUrl) lanUrl = data.lanUrl;
+      msgs.innerHTML = '';
+      const list = data.messages.length ? data.messages : loadCache();
+      list.forEach(renderMsg);
+      saveCache(data.messages);
+      renderDevices();
+      renderSys(`已连接 · 共 ${data.messages.length} 条历史消息`);
+    } else if (data.type === 'msg') {
+      renderMsg(data.message);
+      const cache = loadCache(); cache.push(data.message); saveCache(cache);
+    } else if (data.type === 'presence') {
+      devices = data.devices;
+      renderDevices();
+      const d = data.device;
+      renderSys(data.event === 'join' ? `🟢 ${d.name} 加入（共 ${devices.length} 台）` : `🔴 ${d.name} 离开（共 ${devices.length} 台）`);
+    } else if (data.type === 'cleared') {
+      msgs.innerHTML = '';
+      localStorage.removeItem(LS_KEY);
+      renderSys('聊天记录已清空');
+    }
+  };
+  ws.onclose = () => {
+    dot.classList.remove('on');
+    $('conn-banner').classList.add('show');
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(connect, 2000);
+  };
+  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+}
+
+// 发送文本
+function sendText() {
+  const v = input.value.trim();
+  if (!v || !ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: 'text', text: v }));
+  input.value = '';
+  input.style.height = 'auto';
+  input.focus();
+}
+sendBtn.onclick = sendText;
+input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); } };
+input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 100) + 'px'; };
+
+// 发送文件
+const fileInput = $('file-input');
+$('file-btn').onclick = () => fileInput.click();
+fileInput.onchange = async () => {
+  for (const f of fileInput.files) await uploadFile(f);
+  fileInput.value = '';
+};
+async function uploadFile(file) {
+  if (file.size > 100 * 1024 * 1024) { toast('文件超过 100MB'); return; }
+  sendBtn.disabled = true;
+  toast(`上传中：${file.name}`);
+  const fd = new FormData();
+  fd.append('file', file);
+  try {
+    const r = await fetch('/upload', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(await r.text());
+    toast('已发送');
+  } catch (e) { toast('上传失败：' + e.message); }
+  sendBtn.disabled = false;
+}
+
+// 拖放文件
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', async e => {
+  e.preventDefault();
+  for (const f of e.dataTransfer.files) await uploadFile(f);
+});
+
+// 二维码弹窗：只在 PC 端出现，且二维码内容为真实局域网 IP（服务端下发的 lanUrl）
+let lanUrl = location.origin + '/';
+$('qr-btn').onclick = () => {
+  $('qr-img').src = '/qr?url=' + encodeURIComponent(lanUrl);
+  $('qr-url').textContent = lanUrl;
+  overlay_Qr.classList.add('show');
+};
+$('qr-copy').onclick = () => copyText($('qr-url').textContent, null);
+document.querySelectorAll('[data-close]').forEach(b =>
+  b.onclick = () => $(b.dataset.close).classList.remove('show'));
+overlay_Qr.onclick = (e) => { if (e.target === overlay_Qr) overlay_Qr.classList.remove('show'); };
+$('dev-modal').onclick = (e) => { if (e.target === $('dev-modal')) $('dev-modal').classList.remove('show'); };
+
+// 设备列表
+$('device-count').onclick = () => $('dev-modal').classList.add('show');
+devBar.onclick = () => $('dev-modal').classList.add('show');
+
+// 清空
+$('clear-btn').onclick = async () => {
+  if (!confirm('确定要清空所有人的聊天记录吗？')) return;
+  await fetch('/clear', { method: 'POST' });
+};
+
+// 首次打开：先用本地缓存顶一下，等服务端 history 到达再重绘
+loadCache().forEach(renderMsg);
+connect();
+</script>
+</body>
+</html>

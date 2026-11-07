@@ -1,0 +1,54 @@
+[
+ {
+  "id": "0f22895c",
+  "kind": "text",
+  "text": "111",
+  "senderId": "009b21",
+  "senderName": "Mac",
+  "ts": 1794060882.554
+ },
+ {
+  "id": "6148701b",
+  "kind": "file",
+  "isImage": true,
+  "filename": "WIN_20251010_10_08_46_Pro.jpg",
+  "url": "/files/ae035b86.jpg",
+  "size": 90566,
+  "sizeText": "88.4 KB",
+  "senderId": "62b702",
+  "senderName": "Windows PC",
+  "ts": 1794060898.341
+ },
+ {
+  "id": "942bd2a0",
+  "kind": "file",
+  "isImage": false,
+  "filename": "直聘简历-未命名.pdf",
+  "url": "/files/140098c8.pdf",
+  "size": 66204,
+  "sizeText": "64.7 KB",
+  "senderId": "62b702",
+  "senderName": "Windows PC",
+  "ts": 1794060922.467
+ },
+ {
+  "id": "b40842bd",
+  "kind": "text",
+  "text": "你好啊",
+  "senderId": "009b21",
+  "senderName": "Mac",
+  "ts": 1794060946.778
+ },
+ {
+  "id": "0e85387b",
+  "kind": "file",
+  "isImage": true,
+  "filename": "IMG_1486.jpeg",
+  "url": "/files/66300542.jpeg",
+  "size": 61725,
+  "sizeText": "60.3 KB",
+  "senderId": "62b702",
+  "senderName": "Windows PC",
+  "ts": 1794060987.404
+ }
+]

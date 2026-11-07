@@ -1,0 +1,13 @@
+{
+  "name": "lan-transfer-native-host",
+  "version": "1.0.0",
+  "description": "局域网传输 · 插件本机服务（Native Host，Zero-Dependency）",
+  "main": "host.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node host.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

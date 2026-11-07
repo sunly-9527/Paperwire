@@ -1,0 +1,7 @@
+{
+  "name": "lan_transfer",
+  "description": "局域网传输 · 插件本机服务",
+  "type": "stdio",
+  "path": "REPLACE_WITH_ABSOLUTE_PATH_TO_HOST",
+  "allowed_origins": ["chrome-extension://REPLACE_WITH_EXTENSION_ID"]
+}

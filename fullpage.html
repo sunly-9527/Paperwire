@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>局域网传输 · 完整窗口</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f0f0f; color: #e0e0e0; height: 100vh; display: flex; flex-direction: column; }
+header { padding: 12px 16px; background: #1a1a1a; border-bottom: 1px solid #333; display: flex; align-items: center; gap: 8px; }
+.status-dot { width: 9px; height: 9px; border-radius: 50%; background: #555; flex-shrink: 0; }
+.status-dot.on { background: #4ade80; box-shadow: 0 0 6px #4ade80; }
+h1 { font-size: 15px; font-weight: 600; flex: 1; }
+#device-count { font-size: 12px; color: #aaa; background: #2a2a2a; padding: 3px 8px; border-radius: 10px; cursor: pointer; }
+.header-btns { display: flex; gap: 6px; }
+.header-btns button { background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
+#welcome { position: fixed; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px; text-align: center; background: #161616; }
+#welcome .welcome-icon { font-size: 56px; margin-bottom: 16px; }
+#welcome h2 { font-size: 22px; margin-bottom: 10px; }
+#welcome .welcome-desc { font-size: 14px; color: #bbb; margin-bottom: 20px; }
+#welcome #welcome-start { background: #3b82f6; color: #fff; border: none; border-radius: 10px; padding: 14px 36px; font-size: 15px; font-weight: 600; cursor: pointer; }
+#welcome #welcome-start:disabled { background: #555; }
+#server-bar { padding: 8px 14px; background: #161616; border-bottom: 1px solid #2a2a2a; display: flex; gap: 6px; align-items: center; }
+#server-bar input { flex: 1; background: #2a2a2a; border: 1px solid #444; border-radius: 6px; padding: 8px 10px; color: #fff; font-size: 13px; outline: none; }
+#server-bar button { background: #3b82f6; color: #fff; border: none; border-radius: 6px; padding: 8px 14px; font-size: 12px; cursor: pointer; }
+#device-bar { padding: 6px 12px; background: #161616; border-bottom: 1px solid #2a2a2a; display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 11px; background: #1e3a5f; color: #93c5fd; padding: 3px 8px; border-radius: 10px; }
+.chip.me { background: #14532d; color: #86efac; }
+#messages { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.sys { align-self: center; font-size: 11px; color: #888; background: #222; padding: 3px 10px; border-radius: 10px; }
+.msg { max-width: 85%; padding: 4px 10px; border-radius: 12px; font-size: 14px; line-height: 1.4; word-break: break-word; display: flex; flex-direction: column; gap: 2px; cursor: context-menu; -webkit-user-select: none; user-select: none; }
+.msg.sent { align-self: flex-end; background: #1e3a5f; color: #dbeafe; border-bottom-right-radius: 4px; }
+.msg.recv { align-self: flex-start; background: #2a2a2a; color: #e0e0e0; border-bottom-left-radius: 4px; }
+.msg .who { font-size: 10px; color: #9ca3af; }
+.msg .txt { white-space: pre-wrap; }
+.msg .meta { font-size: 10px; color: #9ca3af; align-self: flex-end; }
+.file-box { display: flex; align-items: center; gap: 10px; padding: 6px 2px; }
+.file-icon { font-size: 28px; }
+.file-name { font-size: 13px; font-weight: 600; word-break: break-all; }
+.file-size { font-size: 11px; color: #9ca3af; }
+.img-preview { max-width: 240px; max-height: 240px; border-radius: 8px; object-fit: cover; cursor: pointer; display: block; margin: 2px 0; }
+.dl-btn, .dl-btn:visited { background: #3b82f6; color: #fff; border: none; border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer; text-decoration: none; }
+#input-row { padding: 10px 14px; background: #1a1a1a; border-top: 1px solid #333; display: flex; gap: 8px; align-items: flex-end; }
+#text { flex: 1; background: #2a2a2a; border: 1px solid #444; border-radius: 8px; padding: 10px 12px; color: #fff; font-size: 14px; outline: none; resize: none; max-height: 100px; font-family: inherit; }
+.icon-btn { background: #2a2a2a; border: 1px solid #444; color: #ddd; border-radius: 8px; width: 40px; height: 42px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
+#send { background: #3b82f6; color: #fff; border: none; border-radius: 8px; padding: 0 18px; height: 42px; font-size: 14px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
+.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; align-items: center; justify-content: center; z-index: 20; padding: 20px; }
+.overlay.show { display: flex; }
+.modal { background: #1f1f1f; border: 1px solid #444; border-radius: 12px; padding: 20px; width: 360px; text-align: center; }
+.modal h2 { font-size: 15px; margin-bottom: 12px; }
+.modal img.qr { width: 220px; height: 220px; border-radius: 8px; background: #fff; }
+.modal .url { font-size: 12px; color: #93c5fd; word-break: break-all; margin: 12px 0; }
+.modal button { background: #3b82f6; color: #fff; border: none; border-radius: 8px; padding: 8px 16px; font-size: 13px; cursor: pointer; margin: 4px; }
+.modal button.ghost { background: #333; }
+.ctx-menu { position: fixed; z-index: 50; background: #2c2c2c; border: 1px solid #555; border-radius: 10px; padding: 4px; display: none; flex-direction: column; min-width: 130px; box-shadow: 0 8px 32px rgba(0,0,0,.5); }
+.ctx-menu.show { display: flex; }
+.ctx-menu button { background: none; border: none; color: #e0e0e0; font-size: 14px; padding: 10px 14px; border-radius: 6px; cursor: pointer; text-align: left; }
+.ctx-menu button:hover { background: #3a3a3a; }
+.ctx-menu button.danger { color: #f87171; }
+.img-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 40; cursor: zoom-out; }
+.img-overlay.show { display: flex; }
+.img-overlay img { max-width: 92vw; max-height: 88vh; }
+#conn-banner { background: #7f1d1d; color: #fecaca; font-size: 12px; text-align: center; padding: 6px; display: none; }
+#conn-banner.show { display: block; }
+#toast { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 30; }
+</style>
+</head>
+<body>
+<header>
+  <div class="status-dot" id="dot"></div>
+  <h1>局域网传输 · 完整窗口 <span style="font-size:10px;color:#666">v1.0.0</span></h1>
+  <span id="device-count">📱 0 台</span>
+  <div class="header-btns">
+    <button id="qr-btn">📷 扫码</button>
+    <button id="clear-btn">清空</button>
+  </div>
+</header>
+<div id="server-bar">
+  <span id="native-status">⚪ 正在连接本地服务…</span>
+</div>
+<div id="device-bar"></div>
+<div id="conn-banner">连接已断开，正在重连…</div>
+<div id="messages"></div>
+<div id="input-row">
+  <input type="file" id="file-input" style="display:none" multiple>
+  <button class="icon-btn" id="file-btn" title="发送文件">📎</button>
+  <textarea id="text" placeholder="输入消息…（Enter 发送）" rows="1" maxlength="5000"></textarea>
+  <button id="send">发送</button>
+</div>
+<!-- main-ui close removed -->
+<div class="overlay" id="qr-modal">
+  <div class="modal">
+    <h2>📷 手机扫码打开</h2>
+    <img class="qr" id="qr-img" alt="二维码">
+    <div class="url" id="qr-url"></div>
+    <button id="qr-copy">复制地址</button>
+    <button class="ghost" data-close="qr-modal">关闭</button>
+  </div>
+</div>
+<div class="overlay" id="dev-modal">
+  <div class="modal">
+    <h2>已接入设备</h2>
+    <div id="dev-list" style="text-align:left;font-size:13px;line-height:2"></div>
+    <button class="ghost" data-close="dev-modal" style="margin-top:12px">关闭</button>
+  </div>
+</div>
+<div class="ctx-menu" id="ctx-menu"></div>
+<div class="img-overlay" id="img-overlay"><img id="img-overlay-img" alt="预览"></div>
+<div id="toast"></div>
+<div id="welcome"><div class="welcome-icon">🚀</div><h2>局域网传输</h2><p class="welcome-desc">与手机互传文本 / 文件，扫码连接，刷新不丢消息。</p><button id="welcome-start">启动服务并进入</button></div>
+<script src="fullpage.js"></script>
+</body>
+</html>
