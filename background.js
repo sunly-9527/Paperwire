@@ -181,91 +181,10 @@ async function discoverLocalServer() {
   return null;
 }
 async function connect() {
-  await loadState();
-  // 本地服务模式：自动发现本机 host.js 监听的端口（不依赖手动填地址）
-  if (!currentServer) {
-    const found = await discoverLocalServer();
-    if (found) {
-      await saveServer(found);
-    } else {
-      nativeStatus.running = false;
-      nativeStatus.installed = false;
-      setBadge("");
-      notify("statusChanged", { connected: false, server: "", discovering: true });
-      return;
-    }
-  }
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-
-  setBadge("…");
-  notify("statusChanged", { connected: false, server: currentServer, connecting: true });
-  ws = new WebSocket(wsUrlFor(currentServer));
-
-  ws.onopen = () => {
-    setBadge("●", "#4ade80");
-    notify("statusChanged", { connected: true, server: currentServer });
-    startHeartbeat();
-    // 上报插件的设备身份：插件 = PC 端
-    try {
-      ws.send(JSON.stringify({
-        type: "hello",
-        role: "pc",
-        isMobile: false,
-        name: "Chrome 插件（PC）",
-        ua: navigator.userAgent,
-      }));
-    } catch {}
-  };
-
-  ws.onmessage = (e) => {
-    let data;
-    try { data = JSON.parse(e.data); } catch { return; }
-    if (data.type === "history") {
-      selfInfo = { id: data.selfId, name: data.selfName, isMobile: data.isMobile, lanUrl: data.lanUrl };
-      devices = data.devices || devices;
-      historyMsgs = data.messages || [];
-      saveHistory(); saveDevices();
-      setBadge(String(devices.length));
-      notify("historyLoaded", { messages: historyMsgs, devices, selfInfo });
-    } else if (data.type === "msg") {
-      historyMsgs.push(data.message);
-      saveHistory();
-      notify("newMessage", { message: data.message });
-    } else if (data.type === "presence") {
-      devices = data.devices;
-      saveDevices();
-      setBadge(String(devices.length));
-      notify("presenceChanged", { event: data.event, device: data.device, devices });
-    } else if (data.type === "cleared") {
-      historyMsgs = [];
-      saveHistory();
-      notify("cleared");
-    }
-  };
-
-  ws.onclose = () => {
-    setBadge("✕", "#f87171");
-    stopHeartbeat();
-    // WS 关闭时清掉 currentServer，下次 connect() 会重新发现本地服务
-    const wasLocal = currentServer?.includes("127.0.0.1") || currentServer?.includes("localhost");
-    if (wasLocal) {
-      currentServer = "";
-      chrome.storage.local.set({ server: "" }).catch(() => {});
-    }
-    notify("statusChanged", { connected: false, server: currentServer });
-    scheduleReconnect();
-  };
-  ws.onerror = () => { try { ws.close(); } catch {} };
-
-  // 等待 WS 真正打开（或失败/超时）再返回，避免 SW 浮动承诺被挂起
-  await new Promise((resolve) => {
-    const timer = setTimeout(resolve, 5000);
-    const w = ws;
-    const onOpen = () => { clearTimeout(timer); resolve(); };
-    const onError = () => { clearTimeout(timer); resolve(); };
-    w.addEventListener("open", onOpen);
-    w.addEventListener("error", onError);
-  });
+  // 注意：SW 内不再直连 WS（会被 PNA 拦截），连接由 popup/fullpage 页面直接发起。
+  // 这里保留空实现以兼容旧调用方（connectNow 等已改为由 popup 调 popupConnect）。
+  console.log("[LAN] background connect() is no-op (popup manages WS directly)");
+  return;
 }
 
 function scheduleReconnect() {
@@ -355,9 +274,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     switch (msg.type) {
       case "getState": {
         await loadState();
-        // SW 被唤醒时（popup 打开）若未连接，重新触发连接
+        // SW 被唤醒时（popup 打开）若未连接，必须 await 整个连接过程，
+        // 否则浮动承诺会被 SW 挂起杀掉（表现为打开插件显示未启动）
         if (!ws || ws.readyState !== WebSocket.OPEN) {
-          connect(); // 不 await，后台继续发现并连接
+          currentServer = "";
+          await saveServer("");
+          await connect();
         }
         // 从服务器查询真实 LAN IP（兜底：nativeStatus.lanUrl 还没到时也能扫码）
         let lanFromApi = "";
@@ -400,11 +322,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return true;
       }
       case "setServer": {
-        // 兼容旧版 popup：忽略手动地址，触发重新发现本地服务
-        disconnect();
-        currentServer = "";
-        await saveServer("");
-        await connect();
+        // popup 直连模式：只保存地址，不在 SW 里连 WS（SW 内连本机会被 PNA 拦截）
+        await saveServer(msg.server);
+        if (msg.lanUrl) nativeStatus.lanUrl = msg.lanUrl;
+        if (msg.lanUrl) {
+          // 从 lanUrl 提取 IP
+          try { nativeStatus.ip = new URL(msg.lanUrl).hostname; } catch {}
+        }
+        nativeStatus.running = true;
+        nativeStatus.installed = true;
+        sendResponse({ ok: true });
+        return true;
+      }
+      case "syncState": {
+        // popup 同步历史/设备状态给 background（用于 sidepanel/fullpage）
+        // 只写 chrome.storage，不走 notify，避免 historyLoaded 回环导致重复渲染
+        historyMsgs = msg.messages || historyMsgs;
+        devices = msg.devices || devices;
+        selfInfo = msg.selfInfo || selfInfo;
+        chrome.storage.local.set({ history: historyMsgs.slice(-MAX_HISTORY) }).catch(() => {});
+        chrome.storage.local.set({ devices }).catch(() => {});
+        sendResponse({ ok: true });
+        return true;
+      }
+      case "syncMessage": {
+        if (msg.message) historyMsgs.push(msg.message);
+        // 只写存储，不 notify：popup 已经渲染过这条消息
+        chrome.storage.local.set({ history: historyMsgs.slice(-MAX_HISTORY) }).catch(() => {});
+        sendResponse({ ok: true });
+        return true;
+      }
+      case "syncDevices": {
+        devices = msg.devices || devices;
+        saveDevices();
         sendResponse({ ok: true });
         return true;
       }
