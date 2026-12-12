@@ -5,68 +5,239 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>局域网传输</title>
 <style>
+/* 设计语言与 PC 端 ui.css 一致：深夜桌面 + 传纸条。
+   发出的是琥珀便签，收到的是深色卡片；琥珀只给主操作，绿色只表示已连接。 */
+:root {
+  --bg: #151310; --panel: #1c1915; --raised: #26211a;
+  --line: #37301f; --line-soft: #2a2417;
+  --hi: #ede5d3; --lo: #a2977f; --faint: #6f6552;
+  --amber: #e3a63c; --amber-hi: #f0b552; --amber-dim: #5c4a22; --on-amber: #241b07;
+  --note: #3e3417; --note-line: #57491f; --note-ink: #f3e3b4;
+  --ok: #8cc08a; --bad: #e0785f;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+}
 * { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f0f0f; color: #e0e0e0; height: 100dvh; display: flex; flex-direction: column; }
-header { padding: 10px 12px; background: #1a1a1a; border-bottom: 1px solid #333; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; background: #555; flex-shrink: 0; }
-.status-dot.on { background: #4ade80; box-shadow: 0 0 6px #4ade80; }
+body {
+  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg); color: var(--hi);
+  height: 100dvh; display: flex; flex-direction: column;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+button { font-family: inherit; }
+header {
+  padding: 10px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.status-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--faint); flex-shrink: 0;
+}
+.status-dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(140,192,138,.7); }
 h1 { font-size: 15px; font-weight: 600; }
-#device-count { font-size: 12px; color: #aaa; background: #2a2a2a; padding: 3px 8px; border-radius: 10px; cursor: pointer; }
-#device-count:hover { background: #333; }
+#device-count {
+  font-size: 11px; font-family: var(--mono);
+  color: var(--lo); background: transparent;
+  border: 1px solid var(--line);
+  padding: 4px 9px; border-radius: 999px; cursor: pointer;
+}
 .header-btns { margin-left: auto; display: flex; gap: 6px; }
-.header-btns button { background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
-.header-btns button:hover { background: #333; }
-#device-bar { padding: 6px 12px; background: #161616; border-bottom: 1px solid #2a2a2a; display: none; flex-wrap: wrap; gap: 6px; }
+.header-btns button {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: transparent; color: var(--lo);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 10px; font-size: 12px; cursor: pointer;
+}
+.header-btns button:hover, .header-btns button:active { color: var(--hi); background: var(--raised); }
+.header-btns svg { width: 13px; height: 13px; }
+#qr-btn { color: var(--amber); border-color: var(--amber-dim); }
+#device-bar {
+  padding: 7px 12px; border-bottom: 1px solid var(--line-soft);
+  display: none; flex-wrap: wrap; gap: 6px; flex-shrink: 0;
+}
 #device-bar.show { display: flex; }
-.chip { font-size: 11px; background: #1e3a5f; color: #93c5fd; padding: 3px 8px; border-radius: 10px; }
-.chip.me { background: #14532d; color: #86efac; }
-#messages { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-.sys { align-self: center; font-size: 11px; color: #888; background: #222; padding: 3px 10px; border-radius: 10px; }
-.msg { max-width: 85%; padding: 4px 10px; border-radius: 12px; font-size: 14px; line-height: 1.4; word-break: break-word; display: flex; flex-direction: column; gap: 2px; }
-.msg.sent { align-self: flex-end; background: #1e3a5f; color: #dbeafe; border-bottom-right-radius: 4px; }
-.msg.recv { align-self: flex-start; background: #2a2a2a; color: #e0e0e0; border-bottom-left-radius: 4px; }
-.msg .who { font-size: 10px; color: #9ca3af; }
+.chip {
+  font-size: 11px; font-family: var(--mono);
+  color: var(--lo); background: transparent;
+  border: 1px solid var(--line-soft);
+  padding: 3px 9px; border-radius: 999px;
+}
+.chip.me { color: var(--amber); border-color: var(--amber-dim); }
+#messages {
+  flex: 1; overflow-y: auto;
+  padding: 12px 12px 8px;
+  display: flex; flex-direction: column; gap: 9px;
+}
+#messages:empty::after {
+  content: "还没有消息。发一段文字试试。";
+  color: var(--faint); font-size: 12px;
+  text-align: center; margin: auto;
+}
+.sys {
+  align-self: center;
+  font-size: 11px; color: var(--faint);
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  padding: 3px 10px; border-radius: 999px;
+}
+.msg {
+  max-width: 85%;
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 7px 12px 8px;
+  border-radius: 14px;
+  font-size: 15px; line-height: 1.55;
+  word-break: break-word;
+}
+.msg.sent {
+  align-self: flex-end;
+  background: var(--note); color: var(--note-ink);
+  border: 1px solid var(--note-line);
+  border-bottom-right-radius: 4px;
+}
+.msg.recv {
+  align-self: flex-start;
+  background: var(--raised);
+  border: 1px solid var(--line-soft);
+  border-bottom-left-radius: 4px;
+}
+.msg .who { font-size: 10px; color: var(--lo); }
+.msg.sent .who { color: rgba(243,227,180,.55); }
 .msg .txt { white-space: pre-wrap; }
-.msg .meta { font-size: 10px; color: #9ca3af; align-self: flex-end; }
-.file-box { display: flex; align-items: center; gap: 10px; padding: 6px 2px; }
-.file-icon { font-size: 28px; }
+.msg .meta { font-size: 10px; font-family: var(--mono); color: var(--faint); align-self: flex-end; }
+.msg.sent .meta { color: rgba(243,227,180,.5); }
+.file-box { display: flex; align-items: center; gap: 10px; padding: 5px 0 2px; }
+.file-icon { font-size: 24px; }
 .file-name { font-size: 13px; font-weight: 600; word-break: break-all; }
-.file-size { font-size: 11px; color: #9ca3af; }
-.img-preview { max-width: 240px; max-height: 240px; border-radius: 8px; object-fit: cover; cursor: pointer; display: block; margin: 2px 0; }
-.img-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.92); display: none; align-items: center; justify-content: center; z-index: 40; cursor: zoom-out; }
+.file-size { font-size: 11px; font-family: var(--mono); color: var(--faint); }
+.msg.sent .file-size { color: rgba(243,227,180,.55); }
+.img-preview {
+  max-width: min(240px, 64vw); max-height: 240px;
+  border-radius: 10px; object-fit: cover;
+  cursor: zoom-in; display: block; margin: 2px 0;
+}
+.img-overlay {
+  position: fixed; inset: 0; z-index: 40;
+  background: rgba(8,6,3,.94);
+  display: none; align-items: center; justify-content: center;
+  cursor: zoom-out;
+}
 .img-overlay.show { display: flex; }
-.img-overlay img { max-width: 92vw; max-height: 88vh; border-radius: 8px; }
-.img-cap { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 13px; background: rgba(0,0,0,.6); padding: 6px 12px; border-radius: 8px; }
-/* 微信式长按菜单 */
-.ctx-menu { position: fixed; z-index: 50; background: #2c2c2c; border: 1px solid #555; border-radius: 10px; padding: 4px; display: none; flex-direction: column; min-width: 130px; box-shadow: 0 8px 32px rgba(0,0,0,.5); }
+.img-overlay img { max-width: 92vw; max-height: 86vh; border-radius: 10px; }
+.img-cap {
+  position: fixed; bottom: calc(20px + env(safe-area-inset-bottom));
+  left: 50%; transform: translateX(-50%);
+  color: var(--hi); font-size: 12px;
+  background: rgba(28,25,21,.85);
+  border: 1px solid var(--line-soft);
+  padding: 6px 12px; border-radius: 999px;
+  max-width: 80vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 长按菜单 */
+.ctx-menu {
+  position: fixed; z-index: 50;
+  background: var(--panel);
+  border: 1px solid var(--line); border-radius: 10px;
+  padding: 5px; min-width: 136px;
+  display: none; flex-direction: column;
+  box-shadow: 0 16px 40px rgba(0,0,0,.55);
+}
 .ctx-menu.show { display: flex; }
-.ctx-menu button { background: none; border: none; color: #e0e0e0; font-size: 14px; padding: 10px 14px; border-radius: 6px; cursor: pointer; text-align: left; }
-.ctx-menu button:hover, .ctx-menu button:active { background: #3a3a3a; }
-.ctx-menu button.danger { color: #f87171; }
+.ctx-menu button {
+  background: none; border: none;
+  color: var(--hi); font-size: 14px;
+  padding: 10px 14px; border-radius: 7px;
+  cursor: pointer; text-align: left;
+}
+.ctx-menu button:hover, .ctx-menu button:active { background: var(--raised); }
+.ctx-menu button.danger { color: var(--bad); }
 .msg-bubble { cursor: context-menu; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-.msg-bubble.longpress { outline: 2px solid rgba(59,130,246,.7); }
-
-.dl-btn { background: #3b82f6; color: #fff; border: none; border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer; text-decoration: none; }
-.dl-btn:active { background: #2563eb; }
-#input-row { padding: 10px 12px; background: #1a1a1a; border-top: 1px solid #333; display: flex; gap: 8px; align-items: flex-end; }
-#text { flex: 1; background: #2a2a2a; border: 1px solid #444; border-radius: 8px; padding: 10px 12px; color: #fff; font-size: 15px; outline: none; resize: none; max-height: 100px; font-family: inherit; }
-#text:focus { border-color: #3b82f6; }
-.icon-btn { background: #2a2a2a; border: 1px solid #444; color: #ddd; border-radius: 8px; width: 40px; height: 42px; font-size: 18px; cursor: pointer; flex-shrink: 0; }
-.icon-btn:hover { background: #333; }
-#send { background: #3b82f6; color: #fff; border: none; border-radius: 8px; padding: 0 18px; height: 42px; font-size: 14px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
-#send:active { background: #2563eb; }
-#send:disabled { background: #555; }
-.overlay { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; align-items: center; justify-content: center; z-index: 20; padding: 20px; }
+.msg-bubble.longpress { outline: 2px solid rgba(227,166,60,.7); }
+.dl-btn, .dl-btn:visited {
+  background: transparent; color: var(--amber);
+  border: 1px solid var(--amber-dim); border-radius: 8px;
+  padding: 5px 12px; font-size: 12px; cursor: pointer;
+  text-decoration: none; white-space: nowrap;
+}
+.dl-btn:active { background: rgba(227,166,60,.08); }
+#input-row {
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  display: flex; gap: 8px; align-items: flex-end;
+  flex-shrink: 0;
+}
+#text {
+  flex: 1; min-width: 0;
+  background: var(--raised);
+  border: 1px solid var(--line-soft); border-radius: 10px;
+  padding: 9px 12px;
+  color: var(--hi); font-size: 16px; line-height: 1.5;
+  font-family: inherit;
+  outline: none; resize: none; max-height: 100px;
+}
+#text::placeholder { color: var(--faint); }
+#text:focus { border-color: var(--amber); }
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: 1px solid var(--line);
+  color: var(--lo); border-radius: 10px;
+  width: 40px; height: 42px; flex-shrink: 0; cursor: pointer;
+}
+.icon-btn svg { width: 17px; height: 17px; }
+#send {
+  background: var(--amber); color: var(--on-amber);
+  border: none; border-radius: 10px;
+  padding: 0 18px; height: 42px; flex-shrink: 0;
+  font-size: 15px; font-weight: 600; cursor: pointer;
+}
+#send:active { background: var(--amber-hi); }
+#send:disabled { background: var(--raised); color: var(--faint); }
+.overlay {
+  position: fixed; inset: 0; z-index: 20;
+  background: rgba(10,8,4,.72);
+  display: none; align-items: center; justify-content: center;
+  padding: 20px;
+}
 .overlay.show { display: flex; }
-.modal { background: #1f1f1f; border: 1px solid #444; border-radius: 12px; padding: 20px; max-width: 360px; width: 100%; text-align: center; }
-.modal h2 { font-size: 16px; margin-bottom: 12px; }
-.modal img { width: 220px; height: 220px; border-radius: 8px; background: #fff; }
-.modal .url { font-size: 13px; color: #93c5fd; word-break: break-all; margin: 12px 0; }
-.modal button { background: #3b82f6; color: #fff; border: none; border-radius: 8px; padding: 8px 20px; font-size: 14px; cursor: pointer; margin: 4px; }
-.modal button.ghost { background: #333; }
-.modal .dev-list { text-align: left; font-size: 13px; line-height: 2; }
-#toast { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 30; }
-#conn-banner { background: #7f1d1d; color: #fecaca; font-size: 12px; text-align: center; padding: 6px; display: none; }
+.modal {
+  background: var(--panel);
+  border: 1px solid var(--line); border-radius: 14px;
+  padding: 22px; max-width: 360px; width: 100%;
+  text-align: center;
+  box-shadow: 0 24px 64px rgba(0,0,0,.5);
+}
+.modal h2 { font-size: 15px; font-weight: 600; margin-bottom: 14px; }
+.modal img { width: 210px; height: 210px; border-radius: 10px; background: #fff; }
+.modal .url { font-size: 11px; font-family: var(--mono); color: var(--amber); word-break: break-all; margin: 12px 0; }
+.modal button {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--amber); color: var(--on-amber);
+  border: none; border-radius: 9px;
+  padding: 8px 18px; font-size: 14px; font-weight: 600;
+  cursor: pointer; margin: 4px;
+}
+.modal button.ghost { background: transparent; color: var(--lo); border: 1px solid var(--line); font-weight: 400; }
+.modal .dev-list { text-align: left; font-size: 13px; line-height: 2; color: var(--lo); }
+#toast {
+  position: fixed; bottom: calc(90px + env(safe-area-inset-bottom));
+  left: 50%; transform: translateX(-50%);
+  background: var(--raised);
+  border: 1px solid var(--line); border-radius: 10px;
+  color: var(--hi); padding: 8px 16px; font-size: 13px;
+  display: none; z-index: 30;
+  box-shadow: 0 12px 32px rgba(0,0,0,.5);
+  white-space: nowrap;
+}
+#conn-banner {
+  background: rgba(224,120,95,.12); color: #f2b7a6;
+  font-size: 11px; text-align: center;
+  padding: 6px 14px;
+  border-bottom: 1px solid rgba(224,120,95,.3);
+  display: none; flex-shrink: 0;
+}
 #conn-banner.show { display: block; }
 </style>
 </head>
@@ -74,9 +245,12 @@ h1 { font-size: 15px; font-weight: 600; }
 <header>
   <div class="status-dot" id="dot"></div>
   <h1>局域网传输</h1>
-  <span id="device-count" title="点击查看设备列表">📱 0 台设备</span>
+  <span id="device-count" title="点击查看设备列表">0 台设备</span>
   <div class="header-btns">
-    <button id="qr-btn" style="display:none">📷 扫码</button>
+    <button id="qr-btn" style="display:none">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
+      扫码
+    </button>
     <button id="clear-btn">清空</button>
   </div>
 </header>
@@ -90,14 +264,16 @@ h1 { font-size: 15px; font-weight: 600; }
 <div class="img-overlay" id="img-overlay"><img id="img-overlay-img" alt="图片预览"><div class="img-cap" id="img-cap"></div></div>
 <div id="input-row">
   <input type="file" id="file-input" style="display:none" multiple>
-  <button class="icon-btn" id="file-btn" title="发送文件">📎</button>
-  <textarea id="text" placeholder="输入消息…（Enter 发送）" rows="1" maxlength="5000"></textarea>
+  <button class="icon-btn" id="file-btn" title="发送文件">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+  </button>
+  <textarea id="text" placeholder="输入消息，Enter 发送" rows="1" maxlength="5000"></textarea>
   <button id="send">发送</button>
 </div>
 
 <div class="overlay" id="qr-modal">
   <div class="modal">
-    <h2>📷 手机扫码打开</h2>
+    <h2>手机扫码打开</h2>
     <img id="qr-img" alt="二维码">
     <div class="url" id="qr-url"></div>
     <button id="qr-copy">复制地址</button>
@@ -139,7 +315,7 @@ function loadCache() {
 }
 
 function renderDevices() {
-  $('device-count').textContent = `📱 ${devices.length} 台设备`;
+  $('device-count').textContent = `${devices.length} 台设备`;
   devBar.innerHTML = '';
   devices.forEach(d => {
     const c = document.createElement('span');
@@ -148,7 +324,7 @@ function renderDevices() {
     devBar.appendChild(c);
   });
   $('dev-list').innerHTML = devices.length
-    ? devices.map(d => `🟢 ${d.name} <span style="color:#888">(${d.id})</span>${d.id === selfId ? ' ← 你' : ''}`).join('<br>')
+    ? devices.map(d => `● ${d.name} <span style="color:var(--faint)">(${d.id})</span>${d.id === selfId ? ' ← 你' : ''}`).join('<br>')
     : '暂无设备接入';
 }
 
@@ -179,7 +355,7 @@ function renderMsg(m) {
   } else {
     const div = document.createElement('div');
     div.className = 'msg ' + (m.senderId === selfId ? 'sent' : 'recv');
-    div.innerHTML = `<span class="who">${m.senderName} · ${fmtTime(m.ts)}</span><span class="txt msg-bubble"></span><span class="meta">${fmtTime(m.ts)}</span>`;
+    div.innerHTML = `<span class="who">${m.senderName} · ${fmtTime(m.ts)}</span><span class="txt msg-bubble"></span>`;
     div.querySelector('.txt').textContent = m.text;
     attachCtxMenu(div, m);
     msgs.appendChild(div);

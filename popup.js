@@ -1,5 +1,12 @@
 // ─── 局域网传输 · Popup ──────────────────────────────────────────────────
 const $ = (id) => document.getElementById(id);
+
+// 窗口形态：弹窗保持固定 400×520；侧栏里铺满整栏（ui.css 的 as-fluid）
+try {
+  chrome.windows.getCurrent((w) => {
+    if (w && w.type !== "popup") document.body.classList.add("as-fluid");
+  });
+} catch {}
 const msgs = $("messages"), input = $("text"), sendBtn = $("send");
 let selfId = null;
 let selfName = ""; // 稳定的设备名（跨 popup/fullpage 一致）
@@ -108,7 +115,7 @@ async function sendToBg(type, payload = {}) {
 
 // ─── 渲染 ──────────────────────────────────────────────────────────────
 function renderDevices() {
-  $("device-count").textContent = `📱 ${devices.length} 台`;
+  $("device-count").textContent = `${devices.length} 台`;
   const bar = $("device-bar");
   bar.innerHTML = "";
   devices.forEach((d) => {
@@ -118,7 +125,7 @@ function renderDevices() {
     bar.appendChild(c);
   });
   $("dev-list").innerHTML = devices.length
-    ? devices.map((d) => `🟢 ${d.name} <span style="color:#888">(${d.id})</span>${d.name === selfName ? " ← 你" : ""}`).join("<br>")
+    ? devices.map((d) => `● ${d.name} <span style="color:var(--faint)">(${d.id})</span>${d.name === selfName ? " ← 你" : ""}`).join("<br>")
     : "暂无设备接入";
 }
 
@@ -148,7 +155,7 @@ function renderMsg(m) {
   } else {
     const div = document.createElement("div");
     div.className = "msg " + (m.senderName === selfName ? "sent" : "recv");
-    div.innerHTML = `<span class="who">${m.senderName} · ${fmtTime(m.ts)}</span><span class="txt"></span><span class="meta">${fmtTime(m.ts)}</span>`;
+    div.innerHTML = `<span class="who">${m.senderName} · ${fmtTime(m.ts)}</span><span class="txt"></span>`;
     div.querySelector(".txt").textContent = m.text;
     attachCtxMenu(div, m);
     msgs.appendChild(div);
