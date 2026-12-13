@@ -78,8 +78,7 @@ function ensureNativeHost() {
   }
   try {
     console.log("[LAN] ensureNativeHost: connectNative('lan_transfer')");
-    nativeHostConn = chrome.runtime.connectNative("lan_transfer");
-    nativeHostConn.onMessage.addListener((msg) => {
+    nativeHostConn = chrome.runtime.connectNative("lan_transfer");    nativeHostConn.onMessage.addListener((msg) => {
       if (!msg) return;
       console.log("[LAN] nativeHost msg:", msg.type, msg);
       if (msg.type === "started" && msg.port) {
@@ -88,6 +87,8 @@ function ensureNativeHost() {
         nativeStatus.port = msg.port;
         nativeStatus.lanUrl = msg.lanUrl;
         nativeStatus.ip = msg.ip;
+        // 「启动服务」状态机：有人正在等 started 就放行
+        if (pendingStart) pendingStart({ state: "started", port: msg.port, lanUrl: msg.lanUrl });
         // 自动把 currentServer 设为本机服务地址并连接
         const url = `http://127.0.0.1:${msg.port}`;
         saveServer(url).then(() => connect());
@@ -104,9 +105,33 @@ function ensureNativeHost() {
         notify(msg.type, msg);
       }
     });
-    nativeHostConn.onDisconnect.addListener(() => {
-      console.log("[LAN] nativeHost disconnected:", chrome.runtime.lastError?.message);
+    nativeHostConn.onDisconnect.addListener(async () => {
+      const err = chrome.runtime.lastError?.message || "";
+      console.log("[LAN] nativeHost disconnected:", err, "(pendingStart:", !!pendingStart, ")");
+      // 把真实原因落盘，引导页可以显示出来，不用让用户去翻控制台
+      nativeStatus.error = err;
+      chrome.storage.local.set({ nativeDiag: { err, at: Date.now() } }).catch(() => {});
       nativeHostConn = null;
+      // 「管道断了」不等于「服务没了」。两种情况都会断：
+      //   ① 端口已被常驻实例占着 → Chrome 拉起的这份会立刻自我退出（单实例保护）；
+      //   ② SW 被回收 → Chrome 顺手断开 Native Messaging 管道。
+      // 以前这里无条件判成 uninstalled，于是每次打开面板都可能在憋一个引导页。
+      // 先探一下端口：服务还活着就当它一直活着。
+      const st = await probeStatus(nativeHostPort || 8765);
+      if (st) {
+        nativeHostPort = st.port || nativeHostPort || 8765;
+        nativeStatus.running = true;
+        nativeStatus.installed = true;
+        nativeStatus.port = nativeHostPort;
+        nativeStatus.ip = st.ip || nativeStatus.ip;
+        nativeStatus.lanUrl = `http://${st.ip || nativeStatus.ip || "127.0.0.1"}:${nativeHostPort}/`;
+        nativeStatus.error = "";
+        const server = `http://127.0.0.1:${nativeHostPort}`;
+        if (pendingStart) pendingStart({ state: "connected", server, lanUrl: nativeStatus.lanUrl });
+        notify("nativeHostAlive", { port: nativeHostPort, lanUrl: nativeStatus.lanUrl });
+        return;
+      }
+      if (pendingStart) pendingStart({ state: "uninstalled", error: err });
       nativeStatus.running = false;
       nativeStatus.installed = false;
       notify("nativeHostDisconnected", {});
@@ -123,61 +148,113 @@ function ensureNativeHost() {
   }
 }
 function nativeHostState() {
-  ensureNativeHost();
+  // 纯只读：由调用方（getState）负责探活并刷新 nativeStatus。
+  // 这里绝不能 ensureNativeHost() —— getState 每次打开面板都会调用，那等于
+  // 「每刷新一次状态就 spawn 一个 Native Host 进程」：端口被常驻实例占着的那份会在
+  // 400ms 后自我退出，Chrome 收到 disconnect 又把状态判成「未安装」，形成一条自我复制的 bug 链。
   return nativeStatus;
 }
 
+// ─── 「启动服务」状态机（引导页 / 页面打开时调用）───────────────────────
+// started / uninstalled（connectNative 立即断开 = 未注册）/ timeout（5 秒无回音）
+let pendingStart = null;
+function startNativeHost() {
+  // 只有真的握着一条活的 Native Messaging 端口才认为服务在跑；
+  // nativeStatus 可能是上次会话留下的过期标记，不能只信它
+  if (nativeHostConn && nativeStatus.running && nativeHostPort) {
+    return Promise.resolve({ state: "started", port: nativeHostPort, lanUrl: nativeStatus.lanUrl });
+  }
+  return new Promise((resolve) => {
+    const finish = (result) => { clearTimeout(timer); pendingStart = null; resolve(result); };
+    const timer = setTimeout(() => finish({ state: "timeout" }), 5000);
+    pendingStart = finish;
+    if (!ensureNativeHost()) finish({ state: "uninstalled" });
+  });
+}
+
+// ─── 页面保活：只用来知道有没有界面开着，不用来决定服务生死 ──────────────
+// 需求是「只要没杀掉服务进程，就一直已连接」：关掉弹窗不该停服务。
+// 以前最后一个界面关闭会 disconnect() 掉 Native Messaging 端口，Chrome 随之终止
+// 它拉起的那个 host 进程 → 再点图标就是「未启动 / 引导页」。现在这条路径取消了，
+// 进程的生死只交给进度本身：launchd 常驻实例一直活着，Chrome 拉起的那份在
+// stdin 关闭后由 host.js 的宽限期决定。
+const alivePages = new Set();
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "page-alive") return;
+  alivePages.add(port);
+  port.onDisconnect.addListener(() => {
+    alivePages.delete(port);
+    // 不在这里断开本地服务。
+  });
+});
+
 // ─── WebSocket 管理（自动发现本地服务）────────────────────────────────
 const DISCOVER_PORTS = [8765, 8766, 8767, 8768, 8769, 8770, 8771, 8772, 8773, 8774, 8775];
-// 先 HTTP 快速探活（拿到 LAN IP），再用 WS 正式连接
-async function discoverLocalServer() {
-  // 1) WS 探活为主（避免 fetch 被 PNA 拦截）
-  for (const port of DISCOVER_PORTS) {
-    try {
-      const ok = await new Promise((resolve) => {
-        const probe = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-        const timer = setTimeout(() => { try { probe.close(); } catch {} resolve(false); }, 800);
-        probe.onopen = () => { clearTimeout(timer); try { probe.close(); } catch {} resolve(true); };
-        probe.onerror = () => { clearTimeout(timer); resolve(false); };
-        probe.onclose = () => { clearTimeout(timer); resolve(false); };
-      });
-      if (ok) {
-        // 顺手拿 LAN IP（非关键，失败则回退用 127.0.0.1 拼扫码地址）
-        let ip = "127.0.0.1";
-        try {
-          const r = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(800) });
-          if (r.ok) { const st = await r.json().catch(() => ({})); if (st.ip) ip = st.ip; }
-        } catch {}
-        nativeStatus.lanUrl = `http://${ip}:${port}/`;
-        nativeStatus.ip = ip;
-        nativeStatus.running = true;
-        nativeStatus.port = port;
-        nativeStatus.installed = true;
-        nativeHostPort = port;
-        console.log(`[LAN] discovered local service on 127.0.0.1:${port} ip=${ip} (via WS probe)`);
-        return `http://127.0.0.1:${port}`;
-      }
-    } catch (e) { console.log(`[LAN] probe 127.0.0.1:${port} WS failed:`, e.message); }
-  }
-  // 2) HTTP 探活兜底
-  for (const port of DISCOVER_PORTS) {
+// 常规只探 8765（我们的 host 几乎总在默认端口；上一个会话记忆的端口优先）。
+// 只有 8765 有响应但拿不到服务状态时，才扫 8766-8775（host 启动时被别的应用占位让位的情况）。
+// 这样服务未启动时，控制台里每轮扫描最多只剩 1-2 条 refused 探测日志。
+async function probePortWS(port) {
+  try {
+    const ok = await new Promise((resolve) => {
+      const probe = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      const timer = setTimeout(() => { try { probe.close(); } catch {} resolve(false); }, 800);
+      probe.onopen = () => { clearTimeout(timer); try { probe.close(); } catch {} resolve(true); };
+      probe.onerror = () => { clearTimeout(timer); resolve(false); };
+      probe.onclose = () => { clearTimeout(timer); resolve(false); };
+    });
+    if (!ok) return null;
+    let ip = "127.0.0.1";
     try {
       const r = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(800) });
-      if (r.ok) {
-        const st = await r.json().catch(() => ({}));
-        const ip = st.ip || "127.0.0.1";
-        nativeStatus.lanUrl = `http://${ip}:${port}/`;
-        nativeStatus.ip = ip;
-        nativeStatus.running = true;
-        nativeStatus.port = port;
-        nativeStatus.installed = true;
-        nativeHostPort = port;
-        console.log(`[LAN] discovered local service on 127.0.0.1:${port} ip=${ip} (via HTTP)`);
-        return `http://127.0.0.1:${port}`;
-      }
+      if (r.ok) { const st = await r.json().catch(() => ({})); if (st.ip) ip = st.ip; }
     } catch {}
+    return { port, ip };
+  } catch { return null; }
+}
+// 用 /api/status 判断端口上跑的是不是我们的服务（比 WS 探测轻，且能拿到 LAN IP）
+async function probeStatus(port) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(700) });
+    if (!r.ok) return null;
+    const st = await r.json().catch(() => null);
+    if (!st || st.app !== "lan-transfer") return null;
+    // 注意：不要保存 st.dir（本机项目路径）。插件是要给别人用的，
+    // 绝对路径对别人没意义还泄露隐私，引导页统一只说「在项目根目录跑 node setup.js」。
+    return st;
+  } catch {
+    return null;
   }
-  console.log("[LAN] discover: no local service found on ports", DISCOVER_PORTS.join(","));
+}
+function markDiscovered(port, ip) {
+  nativeStatus.lanUrl = `http://${ip}:${port}/`;
+  nativeStatus.ip = ip;
+  nativeStatus.running = true;
+  nativeStatus.port = port;
+  nativeStatus.installed = true;
+  nativeHostPort = port;
+  console.log(`[LAN] discovered local service on 127.0.0.1:${port} ip=${ip}`);
+  return `http://127.0.0.1:${port}`;
+}
+async function discoverLocalServer() {  const candidates = [];
+  if (nativeStatus.port && nativeStatus.port !== 8765) candidates.push(nativeStatus.port);
+  candidates.push(8765);
+  for (const port of candidates) {
+    const hit = await probePortWS(port);
+    if (hit) return markDiscovered(hit.port, hit.ip);
+  }
+  // 8765 有服务在听但不是我们的（fetch 拿不到状态）→ host 可能被挤到高位端口，扫一遍
+  let foreignOn8765 = false;
+  try {
+    const r = await fetch("http://127.0.0.1:8765/api/status", { signal: AbortSignal.timeout(800) });
+    if (r.ok) foreignOn8765 = !(await r.json().catch(() => ({})))?.port;
+  } catch { foreignOn8765 = true; } // 拿不到（可能被 PNA 拦）按不确定处理，不值得扫
+  if (!foreignOn8765) {
+    for (const port of DISCOVER_PORTS.slice(1)) {
+      const hit = await probePortWS(port);
+      if (hit) return markDiscovered(hit.port, hit.ip);
+    }
+  }
+  console.log("[LAN] discover: no local service found on", candidates.join(","));
   return null;
 }
 async function connect() {
@@ -242,6 +319,8 @@ async function uploadBlob(blob, filename) {
 
 // ─── 右键菜单 ──────────────────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(() => {
+  // 老版本会把本机项目路径存进 storage 再显示到引导页；现在组件不再需要它，顺手清掉
+  chrome.storage.local.remove("installDir").catch(() => {});
   chrome.contextMenus.create({
     id: "lan-transfer-send",
     title: "发送到手机（局域网传输）",
@@ -277,9 +356,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // SW 被唤醒时（popup 打开）若未连接，必须 await 整个连接过程，
         // 否则浮动承诺会被 SW 挂起杀掉（表现为打开插件显示未启动）
         if (!ws || ws.readyState !== WebSocket.OPEN) {
-          currentServer = "";
-          await saveServer("");
-          await connect();
+          // SW 里本来就没有 WS（连接由页面直连），以前这里会把 currentServer 清空并
+          // 覆盖保存 —— 等于每次打开面板都擦掉刚存好的服务地址，之后清空历史/下载/
+          // 二维码都找不到服务器。地址只是缓存，连不连得上由页面自己探测。
+          await connect(); // 兼容保留：SW 内的 connect() 是空实现
         }
         // 从服务器查询真实 LAN IP（兜底：nativeStatus.lanUrl 还没到时也能扫码）
         let lanFromApi = "";
@@ -308,6 +388,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               fallbackLan = currentServer + "/";
             }
           } catch {}
+        }
+        // 状态如实：SW 刚重启时没有 Native Messaging 管道，但常驻服务可能好好地在跑。
+        // 直接探一下端口，别把「服务在跑」报成「未启动」，顺手补回 currentServer
+        // （清空历史 / 下载 / 二维码都靠它拼地址）。
+        if (!nativeHostConn) {
+          const st = await probeStatus(nativeHostPort || nativeStatus.port || 8765);
+          if (st) {
+            nativeHostPort = st.port || nativeHostPort || 8765;
+            nativeStatus.running = true;
+            nativeStatus.installed = true;
+            nativeStatus.port = nativeHostPort;
+            nativeStatus.ip = st.ip || nativeStatus.ip;
+            nativeStatus.lanUrl = `http://${st.ip || nativeStatus.ip || "127.0.0.1"}:${nativeHostPort}/`;
+            if (!currentServer) currentServer = `http://127.0.0.1:${nativeHostPort}`;
+          } else if (!nativeHostConn) {
+            // 探不到就是真没在跑，别留着上次会话的 running 标记骗人
+            nativeStatus.running = false;
+          }
         }
         sendResponse({
           connected: !!(ws && ws.readyState === WebSocket.OPEN),
@@ -358,14 +456,54 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         return true;
       }
+      case "startService": {
+        console.log("[LAN] startService: begin");
+        // 0) 最快路径：本机 8765 已经有服务在听（常驻 LaunchAgent 实例 / 上次会话残留），
+        //    直接复用，不折腾 Native Messaging，也不对空端口发起 WS 连接刷 refused
+        for (const port of [nativeStatus.port || 8765, 8765]) {
+          const st = await probeStatus(port);
+          if (st) {
+            const server = markDiscovered(port, st.ip);
+            console.log("[LAN] startService: reuse service", server);
+            sendResponse({ state: "connected", server, lanUrl: nativeStatus.lanUrl });
+            return true;
+          }
+        }
+        // 1) 本会话里服务已经在跑（或已发现）→ 直接复用地址，不做端口探测，
+        //    避免对没人监听的空端口发起 WS 连接、在控制台刷 ERR_CONNECTION_REFUSED
+        if (nativeHostPort && nativeStatus.running) {
+          const server = `http://127.0.0.1:${nativeHostPort}`;
+          console.log("[LAN] startService: reuse running service", server);
+          sendResponse({ state: "connected", server, lanUrl: nativeStatus.lanUrl });
+          return true;
+        }
+        // 2) 正常形态：先拉 Native Host（插件自带本机服务）。
+        //    先探测端口只在 host 未安装时才有意义，顺序反了就会先刷一条 refused。
+        const res = await startNativeHost();
+        console.log("[LAN] startService: startNativeHost →", res.state, res.error || "");
+        if (res.state === "started") {
+          sendResponse({ state: "started", server: `http://127.0.0.1:${res.port}`, lanUrl: res.lanUrl || nativeStatus.lanUrl });
+          return true;
+        }
+        // 3) Native Host 不可用（未安装 / 启动超时）→ 退化为发现已有服务（server.py 等）
+        const found = await discoverLocalServer();
+        if (found) {
+          console.log("[LAN] startService: discovered", found);
+          sendResponse({ state: "connected", server: found, lanUrl: nativeStatus.lanUrl });
+          return true;
+        }
+        sendResponse(res);
+        return true;
+      }
       case "connectNow": {
         // 关键：必须 await 整个连接过程（发现服务 + WS 打开），
         // 否则 MV3 SW 在 handler 返回后会立即挂起，浮动的 discover/WS 承诺被杀掉，
         // 表现为「点了启动没反应，点了清空才变绿」
         if (!ws || ws.readyState !== WebSocket.OPEN) {
-          currentServer = "";
-          await saveServer("");
-          await connect();
+          // SW 里本来就没有 WS（连接由页面直连），以前这里会把 currentServer 清空并
+          // 覆盖保存 —— 等于每次打开面板都擦掉刚存好的服务地址，之后清空历史/下载/
+          // 二维码都找不到服务器。地址只是缓存，连不连得上由页面自己探测。
+          await connect(); // 兼容保留：SW 内的 connect() 是空实现
         }
         // 关键：连接成功后把历史完整同步出去（等价于 clearHistory 的 saveHistory 触发）
         // 不等这一步，popup 永远收不到 historyLoaded，状态文字不会更新
@@ -431,27 +569,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })();
 });
 
-// ─── 保活 ──────────────────────────────────────────────────────────────
+// ─── 保活 ─────────────────────────────────────────────────────────────
+// 闹钟的唯一作用是让 SW 别在「用户正开着面板」时被回收，避免消息回调丢一半。
+// 不要在这里 ensureNativeHost()：那会在服务已经常驻的情况下每 30 秒拉起一份重复进程，
+// 每份都要走一遍「端口被占 → 自我退出 → Chrome 报 disconnect」的假故障。
 chrome.alarms.create("keepalive", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name === "keepalive") { ensureNativeHost(); connect(); }
-});
-chrome.runtime.onStartup.addListener(() => { ensureNativeHost(); connect(); });
-chrome.runtime.onInstalled.addListener(() => { ensureNativeHost(); connect(); });
-ensureNativeHost();
-connect();
-
-// 兜底：SW 被回收后唤醒时重新连接（MV3 SW 无活动会被回收）
-chrome.alarms.create("reconnect", { periodInMinutes: 1 });
-chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name === "reconnect" && (!ws || ws.readyState !== WebSocket.OPEN)) {
-    console.log("[LAN] alarm reconnect, currentServer:", currentServer);
-    connect();
+  if (a.name === "keepalive" && alivePages.size > 0) {
+    // 只探一下常驻实例还在不在，不拉起新进程
+    probeStatus(nativeHostPort || 8765).then((st) => {
+      if (st) { nativeStatus.running = true; nativeStatus.installed = true; }
+    }).catch(() => {});
   }
-  if (a.name === "keepalive") { ensureNativeHost(); connect(); }
 });
-
-// 关键点：Service Worker 每次被唤醒（包括 popup 打开、消息到达等）都会重跑顶层代码，
-// 因此顶层 connect() 会自动执行；这里额外确保 alarms 已创建。
-chrome.runtime.onStartup.addListener(() => { ensureNativeHost(); connect(); });
-chrome.runtime.onInstalled.addListener(() => { ensureNativeHost(); connect(); });

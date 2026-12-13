@@ -1,0 +1,7 @@
+.DS_Store
+node_modules/
+
+# 运行时产物：本地保留、不入库
+uploads/
+data/
+*.log

@@ -1,333 +1,626 @@
 /* ─── 局域网传输 · 界面样式（弹窗 / 侧栏 / 完整窗口共用）──────────────────
-   设计语言：深夜桌面 + 传纸条。
-   - 发出的消息是一张琥珀便签，收到的是深色卡片。
-   - 琥珀黄只给主操作（发送 / 启动 / 扫码）和键盘焦点。
-   - 绿色只表示「已连接」，红色只表示「连接断了」。
-   - 地址、端口、大小、时间等机器信息用等宽字体。
+   设计语言：电报纸（paper & ink）。
+
+   这不是聊天软件，是一张在局域网里来回传的电报纸：暖白纸、墨黑字、
+   唯一一枚朱红印章。整片界面只有三个色相 —— 纸（暖白）、墨（暖近黑）、
+   印（朱红），没有第四个。
+
+   几条硬规矩，都是上一版翻车的地方：
+   · 纸必须分三层且看得出差别：纸面 #F2EBDC / 沉降 #E8DFCA / 抬升 #FCF7EC。
+     上一版 #151310 与 #1c1915 只差 3% 明度，整屏糊成一坨棕。
+   · 分隔线用中性暖灰 --rule，绝不与强调色同色相。上一版边框是橄榄褐，
+     和琥珀撞在一起，线不像线、色不像色。
+   · 朱红只给三件事：发送、印章、标记「我」。其余一律墨色。
+   · 字体三层：宋体做标题（展示字），苹方做正文，等宽做地址 / 端口 / 时间。
+   · 消息不再是气泡，是一张张纸条：左侧一道 2px 竖痕把整段对话串起来，
+     红痕是你的，墨痕是对方的。圆角一律 ≤ 3px —— 纸不滚圆。
 ────────────────────────────────────────────────────────────────────── */
 
 :root {
-  --bg: #151310;        /* 页面底 */
-  --panel: #1c1915;     /* 面板：顶栏 / 输入区 */
-  --raised: #26211a;    /* 抬升面：收到的气泡 / 悬停 */
-  --line: #37301f;      /* 分隔线 */
-  --line-soft: #2a2417;
-  --hi: #ede5d3;        /* 主文字 */
-  --lo: #a2977f;        /* 次要文字 */
-  --faint: #6f6552;     /* 弱文字 */
-  --amber: #e3a63c;     /* 主操作 */
-  --amber-hi: #f0b552;
-  --amber-dim: #5c4a22; /* 琥珀的暗描边 */
-  --on-amber: #241b07;  /* 琥珀底上的字 */
-  --note: #3e3417;      /* 便签（发出的气泡）*/
-  --note-line: #57491f;
-  --note-ink: #f3e3b4;
-  --ok: #8cc08a;
-  --bad: #e0785f;
-  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "JetBrains Mono", monospace;
+  /* ── 纸（三层，明度必须拉开）──────────────────────────────────────── */
+  --paper: #f2ebdc;      /* 纸面：页面底、消息区 */
+  --paper-lo: #e8dfca;   /* 沉降：状态条、输入底栏、悬停 */
+  --paper-hi: #fcf7ec;   /* 抬升：输入框、浮层、卡片 */
+
+  /* ── 墨（四阶，全部带暖调，不用纯黑）──────────────────────────────── */
+  --ink: #1c1913;
+  --ink-2: #443c2f;
+  --ink-3: #6b6150;      /* 次要文字，对纸面 4.8:1 */
+  --ink-4: #8a806c;      /* 仅装饰：刻度、分隔点、方印描边 */
+
+  /* ── 线（中性暖灰，不与印同色相）──────────────────────────────────── */
+  --rule: #d2c6ac;
+  --rule-soft: #e2d8c3;
+
+  /* ── 印（唯一强调色，朱红）───────────────────────────────────────── */
+  --seal: #b03a2a;
+  --seal-hi: #c24a38;
+  --seal-wash: rgba(176, 58, 42, .08);
+
+  /* ── 状态（只用一次含义：绿=通，红=断；且旁边永远有文字）────────────── */
+  --ok: #3f7a3c;
+  --bad: #b03a2a;
+
+  /* ── 字体 ─────────────────────────────────────────────────────────
+     展示字用宋体（macOS Songti / 思源宋体 / Windows 宋体），
+     正文用苹方这类无衬线，机器信息一律等宽。 */
+  --serif: "Songti SC", "Source Han Serif SC", "Noto Serif SC", "Noto Serif CJK SC", STSong, "SimSun", serif;
+  --sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, "Segoe UI", sans-serif;
+  --mono: "SF Mono", ui-monospace, Menlo, "Cascadia Mono", Consolas, monospace;
+
+  /* ── 字阶 ─────────────────────────────────────────────────────────── */
+  --fs-body: 14.5px;
+  --fs-meta: 9.5px;
+  --fs-title: 17px;
+  --fs-h2: 25px;
+
+  /* ── 布局 ─────────────────────────────────────────────────────────
+     弹窗按 400px 给默认值；完整窗口（fullpage.html）把这些覆盖成跟随视口
+     的流体值，最大化 / 拖动窗口时消息区一起重排。 */
+  --gutter: 15px;        /* 内容区左右留白 */
+  --bubble-max: 560px;   /* 单条消息的最大宽度 */
+  --img-max: 240px;
+  --welcome-max: 100%;
+  --welcome-pad: 16px;
+
+  --r: 3px;
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --sh-1: 0 1px 2px rgba(60, 45, 25, .10);
+  --sh-2: 0 10px 28px -12px rgba(60, 45, 25, .35);
+  --sh-3: 0 28px 64px -20px rgba(45, 33, 18, .45);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html { background: var(--bg); }
+html { background: var(--paper); }
 body {
-  font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  background: var(--bg);
-  color: var(--hi);
+  font-family: var(--sans);
+  font-size: var(--fs-body);
+  line-height: 1.72;
+  letter-spacing: .01em;
+  background: var(--paper);
+  color: var(--ink);
+  width: 400px;              /* 弹窗宽度；完整窗口在 fullpage.html 里覆盖成 100% */
   height: 100vh;
   display: flex;
   flex-direction: column;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
-button { font-family: inherit; }
-:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
-
-/* 弹窗固定 400×520；侧栏由 popup.js 按窗口类型挂 as-fluid 满高 */
+/* 侧栏 / 弹窗按窗口给宽高时挂 as-fluid 满高 */
 body.as-fluid { width: auto; height: 100vh; }
+button, textarea, input { font-family: inherit; }
+:focus-visible { outline: 2px solid var(--seal); outline-offset: 2px; }
 
-/* ── 顶栏 ──────────────────────────────────────────────────────────── */
+/* ── 氛围层：一束顶光 + 纸纤维颗粒 ─────────────────────────────────────
+   两层都 position:fixed，不进布局、不吃点击。颗粒用 multiply 叠在文字上，
+   5% 的强度刚好让人觉得「这是纸」，再多就脏了。 */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background:
+    radial-gradient(120% 70% at 50% -18%, rgba(255, 253, 246, .85), rgba(255, 253, 246, 0) 62%),
+    radial-gradient(55% 38% at 100% 0%, rgba(176, 58, 42, .05), transparent 72%);
+}
+body::after {
+  content: ""; position: fixed; inset: 0; z-index: 2; pointer-events: none;
+  opacity: .055; mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ── 顶栏 / 报名行 ────────────────────────────────────────────────────
+   像杂志报头：宋体刊名 + 等宽小字副题（kicker），下方一道墨线收口。 */
 header {
-  display: flex; align-items: center; gap: 10px;
-  padding: 10px 14px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  position: relative; z-index: 3;
+  display: flex; align-items: flex-end; gap: 10px;
+  padding: 11px var(--gutter) 9px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--ink);
   flex-shrink: 0;
 }
+header .brand { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+h1 {
+  font-family: var(--serif);
+  font-size: var(--fs-title);
+  font-weight: 700;
+  letter-spacing: .04em;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+.kicker {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--mono); font-size: 8px;
+  letter-spacing: .26em; text-transform: uppercase;
+  color: var(--ink-3); white-space: nowrap;
+}
+/* 连接指示：5px 方块，不做圆形 —— 圆点太「App」，方块才像印刷标记 */
 .status-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: var(--faint); flex-shrink: 0;
+  width: 5px; height: 5px; border-radius: 1px;
+  background: var(--ink-4); flex-shrink: 0;
   transition: background .2s, box-shadow .2s;
 }
-.status-dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(140,192,138,.7); }
-h1 { font-size: 14px; font-weight: 600; flex: 1; white-space: nowrap; }
-#device-count {
-  font-size: 11px; font-family: var(--mono);
-  color: var(--lo); background: transparent;
-  border: 1px solid var(--line);
-  padding: 3px 9px; border-radius: 999px;
-  cursor: pointer; white-space: nowrap; flex-shrink: 0;
-}
-#device-count:hover { color: var(--hi); border-color: var(--faint); }
-.header-btns { display: flex; gap: 6px; flex-shrink: 0; }
-.header-btns button {
-  display: inline-flex; align-items: center; gap: 5px;
-  background: transparent; color: var(--lo);
-  border: 1px solid var(--line); border-radius: 8px;
-  padding: 5px 9px; font-size: 12px; cursor: pointer;
-  transition: color .15s, background .15s, border-color .15s;
-}
-.header-btns button:hover { color: var(--hi); background: var(--raised); }
-.header-btns svg { width: 13px; height: 13px; }
-#qr-btn { color: var(--amber); border-color: var(--amber-dim); }
-#qr-btn:hover { color: var(--amber-hi); border-color: var(--amber); background: rgba(227,166,60,.08); }
+.status-dot.on { background: var(--ok); box-shadow: 0 0 0 2px rgba(63, 122, 60, .16); }
 
-/* ── 状态条 / 设备条 ──────────────────────────────────────────────── */
-#server-bar {
+/* 副行：kicker + 台数。台数原来是一枚独立小牌挂在右上角，
+   但它夹在刊名和按钮之间，窄侧栏里只剩 6px 间隙，贴着刊名很难看；
+   放进副行后成了「● LAN TRANSFER · 2 台」一行元信息，任何宽度都成立。 */
+.brand-sub {
   display: flex; align-items: center;
-  padding: 7px 14px;
-  border-bottom: 1px solid var(--line-soft);
-  font-size: 11px; color: var(--lo);
-  flex-shrink: 0;
+  min-width: 0; overflow: hidden;
 }
-#server-bar:empty { display: none; }
-#native-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#device-bar {
-  display: flex; flex-wrap: wrap; gap: 6px;
-  padding: 7px 14px;
-  border-bottom: 1px solid var(--line-soft);
-  flex-shrink: 0;
+#device-count {
+  font-family: var(--mono); font-size: 9.5px; letter-spacing: .1em;
+  color: var(--ink-2); background: none; border: 0; padding: 0;
+  cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  transition: color .16s;
 }
-#device-bar:empty { display: none; }
-.chip {
-  font-size: 11px; font-family: var(--mono);
-  color: var(--lo); background: transparent;
-  border: 1px solid var(--line-soft);
-  padding: 3px 9px; border-radius: 999px;
-}
-.chip.me { color: var(--amber); border-color: var(--amber-dim); }
+#device-count::before { content: "·"; margin: 0 5px 0 4px; color: var(--ink-4); }
+#device-count:hover { color: var(--seal); }
 
-/* ── 消息 ─────────────────────────────────────────────────────────── */
+/* 顶栏按钮：无边框无底色，悬停时一道墨线从左扫过 —— 比「变亮」体面 */
+.header-btns { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.header-btns button {
+  position: relative;
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 30px; padding: 0 6px;
+  background: none; border: 0; border-radius: 0;
+  font-size: 12px; font-weight: 500; letter-spacing: .06em;
+  color: var(--ink-3); cursor: pointer;
+  transition: color .16s ease-out;
+}
+.header-btns button::after {
+  content: ""; position: absolute; left: 6px; right: 6px; bottom: 4px; height: 1px;
+  background: currentColor; transform: scaleX(0); transform-origin: left;
+  transition: transform .24s var(--ease);
+}
+.header-btns button:hover { color: var(--ink); }
+.header-btns button:hover::after { transform: scaleX(1); }
+.header-btns svg { width: 13px; height: 13px; stroke-width: 1.6; }
+#open-full { padding: 0 5px; }
+#qr-btn { color: var(--seal); }
+#qr-btn:hover { color: var(--seal-hi); }
+
+/* ── 状态条 / 设备条 ────────────────────────────────────────────────
+   状态条是沉降的细带，等宽小字；左边一道 2px 墨痕当项目符号。 */
+#server-bar {
+  position: relative; z-index: 2;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px var(--gutter);
+  background: var(--paper-lo);
+  border-bottom: 1px solid var(--rule-soft);
+  font-family: var(--mono); font-size: 10px; letter-spacing: .04em;
+  color: var(--ink-3); flex-shrink: 0;
+}
+#server-bar::before { content: ""; width: 2px; height: 9px; background: var(--ink-4); flex-shrink: 0; }
+#native-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#device-bar {
+  display: none; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 6px var(--gutter);
+  border-bottom: 1px solid var(--rule-soft);
+  flex-shrink: 0;
+}
+#device-bar:not(:empty) { display: flex; }
+#device-bar::before {
+  content: "接入"; font-family: var(--mono); font-size: 8px;
+  letter-spacing: .08em; color: var(--ink-4); margin-right: 2px;
+}
+.chip {
+  display: inline-flex; align-items: center;
+  font-family: var(--mono); font-size: 10px; letter-spacing: .04em;
+  color: var(--ink-2); background: none; border: 0; padding: 0;
+}
+.chip + .chip::before {
+  content: "·"; color: var(--ink-4); margin-right: 8px;
+}
+.chip.me { color: var(--seal); }
+
+/* ── 消息：纸条 ───────────────────────────────────────────────────────
+   没有气泡。每条消息左侧一道 2px 竖痕；相邻消息之间不留缝，
+   于是整段对话被同一道竖痕串起来，颜色一变就知道是不是自己发的。 */
 #messages {
-  flex: 1; overflow-y: auto;
-  padding: 14px 14px 10px;
-  display: flex; flex-direction: column; gap: 9px;
+  position: relative; z-index: 1;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding: 2px var(--gutter) 14px;
+  display: flex; flex-direction: column;
 }
 #messages:empty::after {
-  content: "还没有消息。点「扫码」，把手机连进来。";
-  color: var(--faint); font-size: 12px;
-  text-align: center; margin: auto;
+  content: "还没有消息。点「扫码」，让手机进来。";
+  margin: auto; padding: 0 10px;
+  font-family: var(--serif); font-size: 13px; letter-spacing: .08em;
+  color: var(--ink-3); text-align: center;
 }
+
+/* 系统提示：两侧各一条细线，像电报纸上的分割栏 */
 .sys {
-  align-self: center;
-  font-size: 11px; color: var(--faint);
-  background: var(--panel);
-  border: 1px solid var(--line-soft);
-  padding: 3px 10px; border-radius: 999px;
+  display: flex; align-items: center; gap: 10px;
+  padding: 15px 0 9px;
+  font-family: var(--mono); font-size: var(--fs-meta); letter-spacing: .12em;
+  color: var(--ink-3); text-align: center;
 }
+.sys::before, .sys::after { content: ""; flex: 1; height: 1px; background: var(--rule-soft); }
+
 .msg {
-  max-width: min(85%, 560px);
-  display: flex; flex-direction: column; gap: 3px;
-  padding: 7px 12px 8px;
-  border-radius: 14px;
-  font-size: 14px; line-height: 1.55;
+  position: relative;
+  display: flex; flex-direction: column; gap: 4px;
+  max-width: min(86%, var(--bubble-max));
+  padding: 11px 0 12px 14px;
+  border-left: 2px solid var(--rule);
+  font-size: var(--fs-body); line-height: 1.72;
+  color: var(--ink);
   word-break: break-word;
   cursor: context-menu;
   -webkit-user-select: none; user-select: none;
 }
+/* 对方的纸条靠左，竖痕在左；自己的靠右，竖痕在右、换成朱红。
+   不做气泡：位置 + 竖痕颜色 + 方印点三件事已经足够区分，多一个圆角就变微信了。 */
+.msg.recv { align-self: flex-start; }
 .msg.sent {
   align-self: flex-end;
-  background: var(--note); color: var(--note-ink);
-  border: 1px solid var(--note-line);
-  border-bottom-right-radius: 4px;
+  padding: 11px 14px 12px 0;
+  border-left: 0;
+  border-right: 2px solid var(--seal);
+  background-image: linear-gradient(270deg, var(--seal-wash), rgba(176, 58, 42, 0) 94%);
+  background-repeat: no-repeat;
 }
-.msg.recv {
-  align-self: flex-start;
-  background: var(--raised);
-  border: 1px solid var(--line-soft);
-  border-bottom-left-radius: 4px;
+/* 发件人 + 时间：等宽小字，前面一枚 5px 方印点（我是实心朱红，对方是空心墨） */
+.msg .who {
+  display: flex; align-items: center; gap: 6px;
+  min-width: 0; overflow: hidden; white-space: nowrap;
+  font-family: var(--mono); font-size: var(--fs-meta);
+  letter-spacing: .08em; line-height: 1.4;
+  color: var(--ink-3);
 }
-.msg .who { font-size: 10px; color: var(--lo); }
-.msg.sent .who { color: rgba(243,227,180,.55); }
-.msg .txt { white-space: pre-wrap; }
+.msg .who::before {
+  content: ""; width: 5px; height: 5px; flex-shrink: 0;
+  border: 1px solid var(--ink-4);
+}
+.msg.sent .who { color: var(--seal); justify-content: flex-end; }
+.msg.sent .who::before { background: var(--seal); border-color: var(--seal); }
+.msg .txt { display: block; max-width: 100%; white-space: pre-wrap; text-align: left; }
 .msg .meta {
-  font-size: 10px; font-family: var(--mono);
-  color: var(--faint); align-self: flex-end;
+  align-self: flex-end;
+  font-family: var(--mono); font-size: 9px; letter-spacing: .06em;
+  color: var(--ink-3);
 }
-.msg.sent .meta { color: rgba(243,227,180,.5); }
-.file-box { display: flex; align-items: center; gap: 10px; padding: 5px 0 2px; }
-.file-icon { font-size: 24px; }
-.file-name { font-size: 13px; font-weight: 600; word-break: break-all; }
-.file-size { font-size: 11px; font-family: var(--mono); color: var(--faint); }
-.msg.sent .file-size { color: rgba(243,227,180,.55); }
+
+/* 文件：内嵌一张小纸片 SVG（不用 emoji），右侧朱红下划线「下载」 */
+.file-box { display: flex; align-items: center; gap: 12px; padding: 3px 0 1px; max-width: 100%; }
+.file-icon { display: none; }
+.file-box::before {
+  content: ""; width: 26px; height: 32px; flex-shrink: 0;
+  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2226%22%20height%3D%2232%22%20viewBox%3D%220%200%2026%2032%22%20fill%3D%22none%22%3E%3Cpath%20d%3D%22M1.2%201.2h14.5l9.1%209.1v20.5H1.2z%22%20fill%3D%22%23fcf7ec%22%20stroke%3D%22%23d2c6ac%22%20stroke-width%3D%221.1%22%2F%3E%3Cpath%20d%3D%22M15.7%201.2v9.1h9.1%22%20stroke%3D%22%23d2c6ac%22%20stroke-width%3D%221.1%22%2F%3E%3Cpath%20d%3D%22M5%2015.5h15.5M5%2020.5h15.5M5%2025.5h9.5%22%20stroke%3D%22%23d2c6ac%22%20stroke-width%3D%221.4%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E") center / contain no-repeat;
+}
+.file-name { font-size: 13px; font-weight: 600; line-height: 1.4; word-break: break-all; }
+.file-size { font-family: var(--mono); font-size: var(--fs-meta); color: var(--ink-3); margin-top: 1px; }
+.msg.sent .file-size { color: rgba(176, 58, 42, .75); }
 .img-preview {
-  max-width: min(240px, 60vw); max-height: 240px;
-  border-radius: 10px; object-fit: cover;
-  cursor: zoom-in; display: block; margin: 2px 0;
+  display: block; margin: 2px 0;
+  max-width: min(100%, var(--img-max)); max-height: min(var(--img-max), 58vh);
+  border: 1px solid var(--rule); border-radius: 2px;
+  background: var(--paper-hi);
+  object-fit: cover; box-shadow: var(--sh-1);
+  cursor: zoom-in;
 }
 .dl-btn, .dl-btn:visited {
-  background: transparent; color: var(--amber);
-  border: 1px solid var(--amber-dim); border-radius: 8px;
-  padding: 4px 12px; font-size: 12px; cursor: pointer;
-  text-decoration: none; white-space: nowrap;
+  margin-left: auto;
+  background: none; border: 0; border-bottom: 1px solid var(--seal);
+  border-radius: 0; padding: 2px 0;
+  font-family: var(--mono); font-size: 10px; letter-spacing: .1em;
+  color: var(--seal); text-decoration: none; white-space: nowrap; cursor: pointer;
 }
-.dl-btn:hover { background: rgba(227,166,60,.08); color: var(--amber-hi); }
+.dl-btn:hover { color: var(--seal-hi); border-bottom-color: var(--seal-hi); }
 
-/* ── 输入区 ───────────────────────────────────────────────────────── */
+/* ── 输入区 ─────────────────────────────────────────────────────────
+   沉降底栏 + 抬升输入框：像一张贴在表格上的白格纸条。 */
 #input-row {
+  position: relative; z-index: 3;
   display: flex; gap: 8px; align-items: flex-end;
-  padding: 10px 12px;
-  background: var(--panel);
-  border-top: 1px solid var(--line);
+  padding: 10px var(--gutter) calc(10px + env(safe-area-inset-bottom));
+  background: var(--paper-lo);
+  border-top: 1px solid var(--rule);
   flex-shrink: 0;
 }
 #text {
   flex: 1; min-width: 0;
-  background: var(--raised);
-  border: 1px solid var(--line-soft); border-radius: 10px;
-  padding: 9px 12px;
-  color: var(--hi); font-size: 14px; line-height: 1.5;
-  font-family: inherit;
-  outline: none; resize: none; max-height: 100px;
-  transition: border-color .15s;
+  background: var(--paper-hi);
+  /* 边框用内描边画，不用 border：输入框高度是按 scrollHeight 设的，
+     border-box 下 height=scrollHeight 会永远少 2px（上下边框），
+     scrollHeight 40 / 可视 38，一行字也能顶出一条滚动条。 */
+  border: 0; border-radius: var(--r);
+  padding: 8px 12px;
+  color: var(--ink); font-size: 14px; line-height: 1.55;
+  outline: none; resize: none; max-height: 104px;
+  box-shadow: inset 0 0 0 1px var(--rule), inset 0 1px 0 rgba(255, 255, 255, .6);
+  transition: box-shadow .16s;
+  overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule) transparent;
 }
-#text::placeholder { color: var(--faint); }
-#text:focus { border-color: var(--amber); }
+#text::placeholder { color: var(--ink-3); opacity: .9; }
+#text:focus {
+  box-shadow: inset 0 0 0 1px var(--seal), 0 0 0 3px var(--seal-wash);
+}
+#text::-webkit-scrollbar { width: 6px; }
+#text::-webkit-scrollbar-track { background: transparent; }
+#text::-webkit-scrollbar-thumb { background: var(--rule); border-radius: 3px; }
+
 .icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  background: transparent; border: 1px solid var(--line);
-  color: var(--lo); border-radius: 10px;
-  width: 38px; height: 40px; flex-shrink: 0; cursor: pointer;
-  transition: color .15s, background .15s;
+  width: 36px; height: 36px; flex-shrink: 0;
+  background: var(--paper-hi);
+  border: 1px solid var(--rule); border-radius: var(--r);
+  color: var(--ink-3); cursor: pointer;
+  transition: color .16s, border-color .16s;
 }
-.icon-btn:hover { color: var(--hi); background: var(--raised); }
-.icon-btn svg { width: 17px; height: 17px; }
-#send {
-  background: var(--amber); color: var(--on-amber);
-  border: none; border-radius: 10px;
-  padding: 0 18px; height: 40px; flex-shrink: 0;
-  font-size: 14px; font-weight: 600; cursor: pointer;
-  transition: background .15s;
-}
-#send:hover { background: var(--amber-hi); }
-#send:disabled { background: var(--raised); color: var(--faint); cursor: default; }
+.icon-btn:hover { color: var(--ink); border-color: var(--ink-3); }
+.icon-btn svg { width: 16px; height: 16px; stroke-width: 1.6; }
 
-/* ── 弹窗 / 菜单 / 提示 ───────────────────────────────────────────── */
+#send {
+  height: 36px; padding: 0 16px; flex-shrink: 0;
+  background: var(--seal); color: var(--paper-hi);
+  border: 1px solid var(--seal); border-radius: var(--r);
+  font-size: 13px; font-weight: 600; letter-spacing: .1em;
+  cursor: pointer; box-shadow: var(--sh-1);
+  transition: background .16s, border-color .16s, transform .16s var(--ease);
+}
+#send:hover { background: var(--seal-hi); border-color: var(--seal-hi); }
+#send:active { transform: translateY(1px); }
+#send:disabled {
+  background: var(--paper-lo); border-color: var(--rule);
+  color: var(--ink-3); cursor: default; box-shadow: none;
+}
+
+/* ── 窄容器（侧边栏 / 窄分屏）· 两级 ────────────────────────────────
+   输入行是「附件 + 输入框 + 发送 + 两道缝 + 两侧留白」。
+   最窄的日常宽度是侧栏 320 左右：那时只收留白和缝隙，按钮保持原尺寸，
+   输入框仍有 190px 出头，够放完整的提示语。
+   再窄（<300）才把按钮一并收小，保住输入框不被挤扁。
+   不做这一层时，320px 的输入框只有 176px，提示语会折成两行并顶出滚动条。 */
+@media (max-width: 360px) {
+  #input-row { gap: 6px; padding-left: 12px; padding-right: 12px; }
+  #text { padding: 8px 10px; font-size: 13.5px; }
+  #send { padding: 0 13px; font-size: 13px; letter-spacing: .07em; }
+}
+@media (max-width: 300px) {
+  .icon-btn { width: 34px; height: 34px; }
+  #send { height: 34px; padding: 0 12px; font-size: 12.5px; letter-spacing: .06em; }
+
+  /* 顶栏在 260px 上下的侧栏里会撑爆：刊名 88 + 按钮组 119 + 缝，
+     加起来超过可用宽度，brand 被压到 57px，刊名溢出还会顶到副行。
+     这里先收按钮：扫码只留图标（省 28），缝隙 10→6，刊名缩到 16px。 */
+  header { gap: 6px; padding-left: 10px; padding-right: 10px; }
+  h1 { font-size: 16px; }
+  #qr-btn { font-size: 0; gap: 0; }     /* 只留图标：省 28px */
+}
+
+/* ── 浮层 / 菜单 / 提示 ─────────────────────────────────────────────
+   弹层是「双层纸」：外层 1px 墨框，内层 5px 处再一道细灰框。 */
 .overlay {
   position: fixed; inset: 0; z-index: 20;
-  background: rgba(10,8,4,.72);
-  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+  background: rgba(28, 22, 10, .5);
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
   display: none; align-items: center; justify-content: center;
   padding: 20px;
 }
-.overlay.show { display: flex; }
+.overlay.show { display: flex; animation: fade .2s ease-out both; }
 .modal {
-  background: var(--panel);
-  border: 1px solid var(--line); border-radius: 14px;
-  padding: 22px; width: 100%; max-width: 360px;
-  text-align: center;
-  box-shadow: 0 24px 64px rgba(0,0,0,.5);
+  position: relative;
+  background: var(--paper);
+  border: 1px solid var(--ink); border-radius: 2px;
+  padding: 20px; width: 100%; max-width: 352px;
+  text-align: center; box-shadow: var(--sh-3);
 }
-.modal h2 { font-size: 14px; font-weight: 600; margin-bottom: 14px; }
-.modal img.qr, .modal img { width: 200px; height: 200px; border-radius: 10px; background: #fff; }
+.modal::before {
+  content: ""; position: absolute; inset: 5px;
+  border: 1px solid var(--rule-soft); pointer-events: none;
+}
+.modal h2 {
+  font-family: var(--serif); font-size: 16px; font-weight: 700;
+  letter-spacing: .1em; margin-bottom: 14px;
+}
+.modal img.qr, .modal img {
+  width: 196px; height: 196px; border-radius: 0;
+  background: #fff; border: 1px solid var(--rule);
+}
 .modal .url {
-  font-size: 11px; font-family: var(--mono);
-  color: var(--amber); word-break: break-all; margin: 12px 0;
+  font-family: var(--mono); font-size: 10.5px; letter-spacing: .03em;
+  color: var(--seal); word-break: break-all; line-height: 1.65;
+  margin: 12px 0;
 }
 .modal button {
-  display: inline-flex; align-items: center; gap: 6px;
-  background: var(--amber); color: var(--on-amber);
-  border: none; border-radius: 9px;
-  padding: 8px 18px; font-size: 13px; font-weight: 600;
+  background: var(--seal); color: var(--paper-hi);
+  border: 1px solid var(--seal); border-radius: 2px;
+  padding: 8px 16px; font-size: 12.5px; font-weight: 600; letter-spacing: .1em;
   cursor: pointer; margin: 4px;
+  transition: background .16s;
 }
-.modal button:hover { background: var(--amber-hi); }
+.modal button:hover { background: var(--seal-hi); border-color: var(--seal-hi); }
 .modal button.ghost {
-  background: transparent; color: var(--lo);
-  border: 1px solid var(--line); font-weight: 400;
+  background: transparent; color: var(--ink-3);
+  border-color: var(--rule); font-weight: 400; letter-spacing: .06em;
 }
-.modal button.ghost:hover { color: var(--hi); background: var(--raised); }
-.modal .dev-list { text-align: left; font-size: 12px; line-height: 2; color: var(--lo); }
+.modal button.ghost:hover { color: var(--ink); border-color: var(--ink-3); background: transparent; }
+.modal .dev-list {
+  text-align: left; font-family: var(--mono); font-size: 11px;
+  line-height: 2.1; color: var(--ink-2);
+}
+
 .ctx-menu {
   position: fixed; z-index: 50;
-  background: var(--panel);
-  border: 1px solid var(--line); border-radius: 10px;
-  padding: 5px; min-width: 136px;
+  min-width: 150px; padding: 4px;
+  background: var(--paper-hi);
+  border: 1px solid var(--ink); border-radius: 2px;
   display: none; flex-direction: column;
-  box-shadow: 0 16px 40px rgba(0,0,0,.55);
+  box-shadow: var(--sh-3);
 }
-.ctx-menu.show { display: flex; }
+.ctx-menu.show { display: flex; animation: fade .16s ease-out both; }
 .ctx-menu button {
-  background: none; border: none;
-  color: var(--hi); font-size: 13px;
-  padding: 8px 12px; border-radius: 7px;
-  cursor: pointer; text-align: left;
+  background: none; border: 0; border-radius: 0;
+  font-size: 12.5px; letter-spacing: .04em; color: var(--ink);
+  padding: 9px 12px; text-align: left; cursor: pointer;
 }
-.ctx-menu button:hover { background: var(--raised); }
-.ctx-menu button.danger { color: var(--bad); }
+.ctx-menu button:hover { background: var(--paper-lo); }
+.ctx-menu button.danger { color: var(--seal); }
+
 .img-overlay {
   position: fixed; inset: 0; z-index: 40;
-  background: rgba(8,6,3,.94);
+  background: rgba(20, 16, 8, .94);
   display: none; align-items: center; justify-content: center;
   cursor: zoom-out;
 }
-.img-overlay.show { display: flex; }
-.img-overlay img { max-width: 92vw; max-height: 86vh; border-radius: 10px; }
+.img-overlay.show { display: flex; animation: fade .2s ease-out both; }
+.img-overlay img {
+  max-width: 92vw; max-height: 86vh; border-radius: 2px;
+  border: 1px solid rgba(252, 247, 236, .22);
+}
+
 #conn-banner {
-  background: rgba(224,120,95,.12); color: #f2b7a6;
-  font-size: 11px; text-align: center;
-  padding: 6px 14px;
-  border-bottom: 1px solid rgba(224,120,95,.3);
+  background: var(--seal-wash); color: var(--seal);
+  border-bottom: 1px solid rgba(176, 58, 42, .28);
+  font-family: var(--mono); font-size: var(--fs-meta); letter-spacing: .08em;
+  text-align: center; padding: 6px var(--gutter);
   display: none; flex-shrink: 0;
 }
 #conn-banner.show { display: block; }
+
 #toast {
-  position: fixed; bottom: 84px; left: 50%; transform: translateX(-50%);
-  background: var(--raised);
-  border: 1px solid var(--line); border-radius: 10px;
-  color: var(--hi); padding: 8px 16px; font-size: 12px;
+  position: fixed; bottom: 78px; left: 50%;
+  transform: translateX(-50%);
+  background: var(--ink); color: var(--paper-hi);
+  border-radius: 2px; padding: 7px 14px;
+  font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em;
   display: none; z-index: 30;
-  box-shadow: 0 12px 32px rgba(0,0,0,.5);
-  white-space: nowrap;
+  box-shadow: var(--sh-2); white-space: nowrap;
+  animation: toastIn .24s var(--ease) both;
 }
 
-/* ── 引导页 ───────────────────────────────────────────────────────── */
+/* ── 引导页 ─────────────────────────────────────────────────────────
+   左对齐的报章构成，不是居中的「标题+副标题+按钮」三件套。
+   记忆点：一枚歪着的朱红「传」字印，压在一张纸条上。 */
 #welcome {
-  position: fixed; inset: 0; z-index: 30;
+  position: relative; z-index: 1;
+  flex: 1; min-height: 0;
   display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-  padding: 32px 28px; text-align: center;
-  background: radial-gradient(560px 380px at 50% 32%, rgba(227,166,60,.05), transparent), var(--bg);
+  align-items: flex-start;
+  /* 内容超高时退化为顶对齐，不会被裁掉（safe 关键字） */
+  justify-content: safe center;
+  padding: var(--welcome-pad) var(--gutter);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  text-align: left;
 }
-#welcome .welcome-icon { margin-bottom: 16px; }
-#welcome h2 { font-size: 22px; font-weight: 650; margin-bottom: 8px; }
-#welcome .welcome-desc { font-size: 13px; color: var(--lo); line-height: 1.7; margin-bottom: 20px; }
+#welcome > * { width: 100%; max-width: var(--welcome-max); flex-shrink: 0; }
+#welcome .welcome-icon { width: auto; margin-bottom: 12px; line-height: 0; }
+#welcome h2 {
+  font-family: var(--serif); font-size: var(--fs-h2); font-weight: 700;
+  letter-spacing: .06em; line-height: 1.2; margin-bottom: 8px;
+}
+#welcome .welcome-desc {
+  font-size: 12.5px; line-height: 1.85; color: var(--ink-3);
+  margin-bottom: 16px; letter-spacing: .02em;
+}
+/* 三步：像表格行，宋体数字当行号，行间一条点线 */
 #welcome .welcome-step {
-  width: 100%; max-width: 300px; text-align: left;
-  background: var(--panel);
-  border: 1px solid var(--line-soft); border-radius: 12px;
-  padding: 12px 18px; margin-bottom: 22px;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  padding: 0; margin-bottom: 18px;
+  background: none; border-radius: 0;
 }
 #welcome .welcome-step p {
-  display: flex; gap: 10px; align-items: baseline;
-  font-size: 12px; color: var(--lo); line-height: 2.1;
+  display: flex; align-items: baseline; gap: 12px;
+  padding: 7px 0;
+  font-size: 12px; line-height: 1.6; color: var(--ink-2);
 }
+#welcome .welcome-step p + p { border-top: 1px dotted var(--rule-soft); }
 #welcome .welcome-step b {
-  font-family: var(--mono); font-size: 10px;
-  font-weight: 600; color: var(--amber);
+  min-width: 20px;
+  font-family: var(--serif); font-size: 14px; font-weight: 400;
+  letter-spacing: .04em; color: var(--ink-3);
 }
 #welcome #welcome-start {
-  background: var(--amber); color: var(--on-amber);
-  border: none; border-radius: 11px;
-  padding: 13px 34px; font-size: 14px; font-weight: 600;
-  cursor: pointer; transition: background .15s;
+  width: auto; align-self: flex-start;
+  background: var(--seal); color: var(--paper-hi);
+  border: 1px solid var(--seal); border-radius: 2px;
+  padding: 12px 26px; font-size: 13px; font-weight: 600; letter-spacing: .12em;
+  cursor: pointer; box-shadow: var(--sh-1);
+  transition: background .16s, border-color .16s, transform .16s var(--ease);
 }
-#welcome #welcome-start:hover { background: var(--amber-hi); }
-#welcome #welcome-start:disabled { background: var(--raised); color: var(--faint); cursor: default; }
-#welcome .welcome-tip { font-size: 11px; color: var(--faint); margin-top: 16px; }
+#welcome #welcome-start:hover { background: var(--seal-hi); border-color: var(--seal-hi); }
+#welcome #welcome-start:active { transform: translateY(1px); }
+#welcome #welcome-start:disabled {
+  background: var(--paper-lo); border-color: var(--rule);
+  color: var(--ink-3); cursor: default; box-shadow: none;
+}
+#welcome .welcome-tip {
+  font-family: var(--mono); font-size: 9.5px; letter-spacing: .12em;
+  color: var(--ink-3); margin-top: 14px;
+}
 
-/* ── 滚动条 / 动效 ────────────────────────────────────────────────── */
-::-webkit-scrollbar { width: 9px; }
+/* 引导页 · 安装态：宣传语让位给操作区，一行命令是主角 */
+#welcome .install-box { width: 100%; max-width: 330px; margin-bottom: 4px; }
+#welcome .install-hint {
+  font-size: 12px; line-height: 1.9; color: var(--ink-2);
+  text-align: left; margin-bottom: 10px;
+}
+#welcome .install-cmd {
+  display: block;
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.7;
+  color: var(--ink); background: var(--paper-hi);
+  border: 1px solid var(--rule); border-left: 2px solid var(--seal);
+  border-radius: 2px; padding: 9px 12px; margin-bottom: 12px;
+  text-align: left; white-space: pre-wrap; word-break: break-all;
+  user-select: all;
+}
+#welcome .install-box .btn-row { display: flex; gap: 8px; justify-content: flex-start; }
+#welcome .install-box button {
+  background: var(--seal); color: var(--paper-hi);
+  border: 1px solid var(--seal); border-radius: 2px;
+  padding: 10px 18px; font-size: 12.5px; font-weight: 600; letter-spacing: .08em;
+  cursor: pointer; transition: background .16s, border-color .16s;
+}
+#welcome .install-box button:hover { background: var(--seal-hi); border-color: var(--seal-hi); }
+#welcome .install-box button:disabled {
+  background: var(--paper-lo); border-color: var(--rule);
+  color: var(--ink-3); cursor: default;
+}
+#welcome .install-box button.ghosty {
+  background: transparent; color: var(--ink-2);
+  border-color: var(--rule); font-weight: 500;
+}
+#welcome .install-box button.ghosty:hover { color: var(--ink); border-color: var(--ink-3); background: var(--paper-hi); }
+
+/* 引导态：聊天区和输入区先收起来，避免和引导页抢空间 */
+body.welcoming { min-height: 520px; }
+body.welcoming #messages,
+body.welcoming #input-row,
+body.welcoming #conn-banner,
+body.welcoming #device-bar { display: none; }
+body.installing #welcome .welcome-desc { display: none; }
+body.installing #welcome .welcome-icon { transform: scale(.8); transform-origin: left top; margin-bottom: 6px; }
+body.installing #welcome h2 { font-size: 20px; margin-bottom: 14px; }
+
+/* ── 滚动条 ──────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--line); border-radius: 99px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-thumb {
+  background: var(--rule); border-radius: 99px;
+  border: 3px solid var(--paper); background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--ink-4); background-clip: padding-box; }
+
+/* ── 动效：一次编排好的入场（60ms 递进），不做零散微交互 ────────────── */
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes toastIn {
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+header      { animation: rise .32s var(--ease) both; }
+#server-bar { animation: rise .32s .04s var(--ease) both; }
+#device-bar { animation: rise .32s .06s var(--ease) both; }
+#messages   { animation: rise .38s .08s var(--ease) both; }
+#input-row  { animation: rise .34s .1s var(--ease) both; }
+#welcome    { animation: rise .42s .02s var(--ease) both; }
+.msg        { animation: rise .26s var(--ease) both; }
+.sys        { animation: fade .3s ease-out both; }
+
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
 }

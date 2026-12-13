@@ -2,32 +2,86 @@
 const $ = (id) => document.getElementById(id);
 const msgs = $("messages"), input = $("text"), sendBtn = $("send");
 let selfId = null, selfName = "", devices = [], lanUrl = "", historyMsgs = [], currentServer = "";
-let ws = null, reconnectTimer = null;
+let ws = null, reconnectTimer = null, reconnectDelay = 1000;
+// 引导页显隐：引导态收起聊天区与输入区，让 #welcome 独占剩余高度并可滚动
+let hadOpen = false; // 本页是否成功连上过服务：连上之后永不退回引导页
+function setWelcome(on) {
+  if (on && hadOpen) return;
+  $("welcome").style.display = on ? "" : "none";
+  document.body.classList.toggle("welcoming", !!on);
+  if (!on) document.body.classList.remove("installing");
+}
+setWelcome(true);
 function absUrl(path) { if (!path || path.startsWith("http")) return path; if (currentServer) return currentServer + path; if (lanUrl) return lanUrl.replace(/\/$/, "") + path; return path; }
 
+// 页面保活端口：background 据此判断还有没有界面开着（全部关闭则停掉本地服务）
+(function keepAlivePort() {
+  try {
+    const p = chrome.runtime.connect({ name: "page-alive" });
+    p.onDisconnect.addListener(() => setTimeout(keepAlivePort, 1000));
+  } catch {}
+})();
+
 // ─── WS 连接（与 popup 相同的本地服务直连）──────────────────────────
-const DISCOVER_PORTS = [8765, 8766, 8767, 8768, 8769, 8770, 8771, 8772, 8773, 8774, 8775];
-async function discoverLocalServer() {
-  for (const port of DISCOVER_PORTS) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(800) });
-      if (r.ok) {
-        const st = await r.json().catch(() => ({}));
-        const ip = st.ip || "127.0.0.1";
-        lanUrl = `http://${ip}:${port}/`;
-        currentServer = `http://127.0.0.1:${port}`;
-        await sendToBg("setServer", { server: currentServer, lanUrl });
-        return currentServer;
-      }
-    } catch {}
-  }
-  return null;
+// 扫描与启动统一交给 background 的 startService：
+// 页面自己扫一排端口，每个关着的端口都会在控制台刷一条 refused。
+// ─── 连接状态只由页面自己的 WS 决定 ────────────────────────────────────
+// 后台 Service Worker 里并没有这条连接（WS 在页面内建，SW 里连 localhost 会被拦，
+// 且 SW 本身会被回收）。以前用后台的 connected 来画横幅/绿点，
+// 结果就是「明明已连接，却一直显示连接已断开，正在重连…」。
+let bannerTimer = null;
+function updateConnUi() {
+  const on = !!(ws && ws.readyState === WebSocket.OPEN);
+  $("dot").classList.toggle("on", on);
+  clearTimeout(bannerTimer);
+  if (on) { $("conn-banner").classList.remove("show"); return; }
+  // 只有"连上过、后来断了"才提示重连；刚打开页面还在握手的那几十毫秒不该闪横幅
+  if (!hadOpen) return;
+  bannerTimer = setTimeout(() => {
+    if (ws && ws.readyState === WebSocket.OPEN) return;
+    $("conn-banner").classList.add("show");
+  }, 1500);
 }
+
+// 上次连上的地址存起来：再打开直接连，不必重新发现（发现碰上空窗就会掉到引导页）
+function cacheServer(server, url) {
+  currentServer = server || currentServer;
+  if (url) lanUrl = url;
+  chrome.storage.local.set({ lanServer: currentServer, lanUrl: lanUrl || "" }).catch(() => {});
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function ensureServer() {
+  if (currentServer) return { ok: true };
+  for (let i = 0; i < 3; i++) {
+    const hit = await probeDirect(700);
+    if (hit) { cacheServer(hit.server, hit.lanUrl); return { ok: true }; }
+    if (i < 2) await sleep(350);
+  }
+  const res = await withTimeout(sendToBg("startService"), 7000);
+  if (res && (res.state === "connected" || res.state === "started")) {
+    cacheServer(res.server, res.lanUrl);
+    return { ok: true };
+  }
+  return { ok: false, state: res?.state || "timeout" };
+}
+
 async function popupConnect() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   if (!currentServer) {
-    const found = await discoverLocalServer();
-    if (!found) {
-      $("native-status").textContent = "⚪ 本地服务未启动，请先在终端运行：cd chrome-extension/native-host && node host.js";
+    const r = await ensureServer();
+    if (!r.ok) {
+      if (hadOpen) {
+        $("native-status").textContent = "与本地服务的连接中断，正在重试…";
+      } else {
+        $("native-status").textContent = r.state === "timeout"
+          ? "本地服务启动超时 — 重新打开此窗口重试"
+          : "本地服务未安装 — 回到弹窗按引导页装一次";
+        setWelcome(true);
+        showInstall(r.state);
+      }
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(popupConnect, 3000);
       return;
     }
   }
@@ -35,10 +89,16 @@ async function popupConnect() {
   const u = new URL(currentServer);
   const wsUrl = (u.protocol === "https:" ? "wss://" : "ws://") + u.host + "/ws";
   ws = new WebSocket(wsUrl);
+  let opened = false;
   ws.onopen = () => {
-    $("dot").classList.add("on");
-    $("conn-banner").classList.remove("show");
-    $("native-status").textContent = `🟢 已连接 · ${lanUrl || ""}`;
+    opened = true;
+    hadOpen = true;
+    reconnectDelay = 1000;
+    cacheServer(currentServer, lanUrl);
+    chrome.storage.local.set({ welcomed: true }).catch(() => {});
+    setWelcome(false);
+    updateConnUi();
+    $("native-status").textContent = `已连接 · ${lanUrl || ""}`;
     ws.send(JSON.stringify({ type: "hello", role: "pc", isMobile: false, name: "Chrome 插件（PC）", ua: navigator.userAgent }));
   };
   ws.onmessage = (e) => {
@@ -54,17 +114,24 @@ async function popupConnect() {
       sendToBg("syncMessage", { message: data.message });
     } else if (data.type === "presence") {
       devices = data.devices; renderDevices();
-      renderSys(data.event === "join" ? `🟢 ${data.device.name} 加入（共 ${devices.length} 台）` : `🔴 ${data.device.name} 离开（共 ${devices.length} 台）`);
+      renderSys(data.event === "join" ? `设备加入 · ${data.device.name}（共 ${devices.length} 台）` : `设备离开 · ${data.device.name}（共 ${devices.length} 台）`);
       sendToBg("syncDevices", { devices });
     } else if (data.type === "cleared") {
       msgs.innerHTML = ""; historyMsgs = []; renderSys("聊天记录已清空");
     }
   };
   ws.onclose = () => {
-    $("dot").classList.remove("on");
-    $("conn-banner").classList.add("show");
+    updateConnUi();
+    // 从没打开过 = 地址已过期（服务被杀/换了端口）：丢掉缓存重新发现
+    if (!opened && /127\.0\.0\.1|localhost/.test(currentServer)) {
+      currentServer = "";
+      lanUrl = "";
+      chrome.storage.local.set({ lanServer: "", lanUrl: "" }).catch(() => {});
+    }
     clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(popupConnect, 2000);
+    const delay = reconnectDelay;
+    reconnectDelay = Math.min(10000, reconnectDelay * 2);
+    reconnectTimer = setTimeout(popupConnect, delay);
   };
   ws.onerror = () => { try { ws.close(); } catch {} };
 }
@@ -92,7 +159,7 @@ function renderDevices() {
     bar.appendChild(c);
   });
   $("dev-list").innerHTML = devices.length
-    ? devices.map((d) => `● ${d.name} <span style="color:var(--faint)">(${d.id})</span>${d.name === selfName ? " ← 你" : ""}`).join("<br>")
+    ? devices.map((d) => `● ${d.name} <span style="color:var(--ink-4)">(${d.id})</span>${d.name === selfName ? " ← 你" : ""}`).join("<br>")
     : "暂无设备接入";
 }
 
@@ -151,15 +218,15 @@ function showCtxMenu(x, y, m) {
     b.onclick = () => { hideCtxMenu(); fn(); };
     ctxMenu.appendChild(b);
   };
-  if (m.kind === "text") add("📋 复制", () => copyText(m.text));
+  if (m.kind === "text") add("复制", () => copyText(m.text));
   else if (m.isImage) {
-    add("🖼️ 查看原图", () => { $("img-overlay-img").src = absUrl(m.url); $("img-overlay").classList.add("show"); });
-    add("⬇️ 保存图片", () => sendToBg("download", { url: m.url, filename: m.filename }));
+    add("查看原图", () => { $("img-overlay-img").src = absUrl(m.url); $("img-overlay").classList.add("show"); });
+    add("保存图片", () => sendToBg("download", { url: m.url, filename: m.filename }));
   } else {
-    add("⬇️ 下载文件", () => sendToBg("download", { url: m.url, filename: m.filename }));
+    add("下载文件", () => sendToBg("download", { url: m.url, filename: m.filename }));
   }
-  add("🔗 复制链接", () => copyText(absUrl(m.url)));
-  add("✕ 关闭", () => {}, "danger");
+  add("复制链接", () => copyText(absUrl(m.url)));
+  add("关闭", () => {}, "danger");
   ctxMenu.classList.add("show");
   const r = ctxMenu.getBoundingClientRect();
   let left = x, top = y;
@@ -182,6 +249,19 @@ async function sendText() {
 sendBtn.onclick = sendText;
 input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } };
 input.oninput = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 100) + "px"; };
+
+// 窗口拖窄时同 popup：提示语折行会在输入框里带出一条滚动条，窄了就换短提示。
+function fitComposer() {
+  if (!input || !input.clientWidth) return;
+  const want = input.clientWidth >= 190 ? "输入消息，Enter 发送" : "输入消息…";
+  if (input.placeholder !== want) {
+    input.placeholder = want;
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 100) + "px";
+  }
+}
+if (window.ResizeObserver) new ResizeObserver(fitComposer).observe(input);
+fitComposer();
 
 const fileInput = $("file-input");
 $("file-btn").onclick = () => fileInput.click();
@@ -210,10 +290,20 @@ async function uploadFile(file) {
 async function refreshState() {
   const s = await sendToBg("getState");
   if (!s) return;
-  $("dot").classList.toggle("on", s.connected);
+  // 不要用后台状态改横幅/绿点：后台没有这条 WS 连接，它永远报 false
+  updateConnUi();
   const ns = $("native-status");
-  if (ns) { if (s.nativeHost?.running) ns.textContent = `🟢 本地服务运行中 · ${s.nativeHost.lanUrl || s.lanUrl || ""}`; else if (s.nativeHost?.installed) ns.textContent = "🟡 本地服务启动中…"; else ns.textContent = "⚪ 本地服务未安装（已回退为手动连接模式）"; }
-  $("conn-banner").classList.toggle("show", !s.connected && !!s.server);
+  const pageOpen = !!(ws && ws.readyState === WebSocket.OPEN);
+  if (pageOpen) { if (ns) ns.textContent = `已连接 · ${lanUrl || s.lanUrl || ""}`; return; }
+  if (ws && ws.readyState === WebSocket.CONNECTING) { if (ns) ns.textContent = "正在连接本机服务…"; return; }
+  if (ns) {
+    if (s.nativeHost?.running) ns.textContent = `本地服务运行中 · ${s.nativeHost.lanUrl || s.lanUrl || ""}`;
+    else if (s.nativeHost?.installed) ns.textContent = "本地服务启动中…";
+    else if (hadOpen) ns.textContent = "正在重连本地服务…";
+    else ns.textContent = "本地服务未启动 — 重新打开扩展，按引导安装/启动";
+  }
+  // 连上过就不再拿后台缓存重画聊天记录（SW 刚重启时那份是空的，会把记录清掉）
+  if (hadOpen) return;
   devices = s.devices || [];
   if (s.selfInfo) { selfId = s.selfInfo.id; selfName = s.selfInfo.name || selfName; }
   lanUrl = s.selfInfo?.lanUrl || s.lanUrl || s.nativeHost?.lanUrl || lanUrl || "";
@@ -266,31 +356,140 @@ chrome.runtime.onMessage.addListener((msg) => {
     renderSys(`已连接 · 共 ${msg.messages.length} 条历史`);
     $("dot").classList.add("on");
     $("conn-banner").classList.remove("show");
-    const ns = $("native-status"); if (ns) ns.textContent = `🟢 已连接 · ${lanUrl || ""}`;
+    const ns = $("native-status"); if (ns) ns.textContent = `已连接 · ${lanUrl || ""}`;
   } else if (msg.type === "newMessage") {
     renderMsg(msg.message);
     historyMsgs.push(msg.message);
   } else if (msg.type === "presenceChanged") {
     devices = msg.devices;
     renderDevices();
-    renderSys(msg.event === "join" ? `🟢 ${msg.device.name} 加入（共 ${devices.length} 台）` : `🔴 ${msg.device.name} 离开（共 ${devices.length} 台）`);
+    renderSys(msg.event === "join" ? `设备加入 · ${msg.device.name}（共 ${devices.length} 台）` : `设备离开 · ${msg.device.name}（共 ${devices.length} 台）`);
   } else if (msg.type === "cleared") {
     msgs.innerHTML = ""; historyMsgs = []; renderSys("聊天记录已清空");
   } else if (msg.type === "statusChanged") {
-    $("dot").classList.toggle("on", msg.connected);
-    $("conn-banner").classList.toggle("show", !msg.connected);
+    updateConnUi();
+    // 页面自己已经连上了：后台这份"没连上"的通知是过时的，不要采纳
+    if (ws && ws.readyState === WebSocket.OPEN) return;
   }
 });
 
-// ─── 初始化（引导页 → 点击启动服务后进入聊天页）──────────────────────
-(async () => { const s = await chrome.storage.local.get(["welcomed"]); if (s.welcomed) { $("welcome").style.display = "none"; await popupConnect(); } })();
-$("welcome-start").onclick = async () => {
-  const btn = $("welcome-start");
-  btn.disabled = true;
-  btn.textContent = "启动中…";
-  await popupConnect();
-  $("welcome").style.display = "none";
+// ─── 初始化（引导页 → 启动服务 → 进入聊天页）──────────────────────────
+async function enterChat(res) {
+  if (res?.server) currentServer = res.server;
+  if (res?.lanUrl) lanUrl = res.lanUrl;
+  if (currentServer) cacheServer(currentServer, lanUrl);
+  setWelcome(false);
   chrome.storage.local.set({ welcomed: true }).catch(() => {});
+  await popupConnect();
   refreshState();
+}
+// ── 安装命令：一行 node 脚本，取代以前"复制整份 shell"──
+// 不带本机路径：插件可能被别人拿去用，绝对路径对别人没意义、还泄露隐私
+const INSTALL_CMD = "node setup.js";
+function installCommand() { return INSTALL_CMD; }
+function renderInstallCmd() {
+  const el = $("install-cmd");
+  if (el) el.textContent = INSTALL_CMD;
+}
+
+// ─── 本机服务探测（页面直连，不经后台）────────────────────────────────
+// 为什么不在后台探测：MV3 的 Service Worker 空闲 30 秒就被回收，回收瞬间它持有的
+// fetch、WebSocket、Native Messaging 端口同时失效。用户点「我已装好，重试」时如果
+// 正好撞上这个时机，后台的探测全部落空 → 页面又画一遍同样的引导页 → 看着像"没反应"。
+// 扩展页面本身带 host_permissions，直接连 127.0.0.1 既快又不受 SW 生命周期影响。
+const PROBE_PORTS = [8765, 8766, 8767, 8768, 8769, 8770];
+function withTimeout(p, ms) {
+  return Promise.race([
+    Promise.resolve(p).catch(() => null),
+    new Promise((r) => setTimeout(() => r(null), ms)),
+  ]);
+}
+async function probeDirect(timeout = 800) {
+  for (const port of PROBE_PORTS) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(timeout) });
+      if (!r.ok) continue;
+      const st = await r.json().catch(() => null);
+      if (!st || st.app !== "lan-transfer") continue;
+      // 不再保存 /api/status 里的项目路径（只有「是不是我们的服务」有用）
+      return { server: `http://127.0.0.1:${port}`, lanUrl: `http://${st.ip}:${port}/` };
+    } catch {}
+  }
+  return null;
+}
+// 「启动服务」与「我已装好，重试」共用：先直连探测，再回落后台，最后给出明确反馈
+async function startOrRetry(btn, label) {
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try {
+    const hit = await probeDirect(900);
+    if (hit) { await enterChat(hit); return; }
+    const res = await withTimeout(sendToBg("startService"), 7000);
+    if (res && (res.state === "connected" || res.state === "started")) { await enterChat(res); return; }
+    showInstall(res?.state);
+    $("native-status").textContent = "还没连上 127.0.0.1:8765 — 确认安装命令已执行完、没有报错";
+    toast(res?.state === "timeout"
+      ? "服务启动超时：再点一次；还不行就完全退出 Chrome（⌘Q）后重新打开插件"
+      : "连不上本机服务：确认 node setup.js 已跑完");
+  } catch (e) {
+    showInstall();
+    toast("连接出错：" + (e && e.message ? e.message : e));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+function showInstall(state) {
+  const steps = $("welcome-steps"); if (steps) steps.style.display = "none";
+  $("welcome-start").style.display = "none";
+  $("install-box").style.display = "";
+  document.body.classList.add("installing");
+  const isWin = /Win/i.test(navigator.platform || "");
+  $("install-hint").textContent = isWin
+    ? "在项目根目录（有 setup.js 的文件夹）打开 PowerShell，粘贴下面一行回车。只需一次，以后开机自动启动。"
+    : "在项目根目录（有 setup.js 的文件夹）打开「终端」，粘贴下面一行回车。只需一次，以后开机自动启动。";
+  renderInstallCmd();
+  $("welcome-tip").textContent = state === "timeout"
+    ? "刚才启动超时。装好后点「我已装好，重试」；一直失败就把终端最后一行报错发过来。"
+    : "不想敲命令：直接双击项目根目录里的「安装并启动.command」（Windows 双击 setup.bat）。";
+  // 上次 connectNative 失败的真实原因，附在提示末尾（便于远程排查）
+  chrome.storage.local.get(["nativeDiag"]).then((s) => {
+    const e = s && s.nativeDiag && s.nativeDiag.err;
+    if (e) $("welcome-tip").textContent += ` · 诊断：${e}`;
+  }).catch(() => {});
+}
+$("welcome-start").onclick = () => startOrRetry($("welcome-start"), "启动中…");
+$("install-copy").onclick = async () => {
+  const btn = $("install-copy");
+  const text = installCommand();
+  try {
+    try { await navigator.clipboard.writeText(text); }
+    catch { await sendToBg("copyText", { text }); }
+    btn.textContent = "已复制";
+    setTimeout(() => (btn.textContent = "复制命令"), 1500);
+  } catch (e) {
+    toast("复制失败，手动选中命令框里的那一行");
+  }
 };
+$("install-retry").onclick = () => startOrRetry($("install-retry"), "重试中…");
+
+// 窗口尺寸变化（最大化 / 拖边 / 分屏）后跟着重排：
+// 原本贴着底部的继续贴底，别让消息被顶到看不见；输入框高度重新量一次。
+addEventListener("resize", () => {
+  if (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80) {
+    msgs.scrollTop = msgs.scrollHeight;
+  }
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, 80) + "px";
+});
+// 打开就自动连：优先用上次的地址，连上立刻收掉引导页
+(async () => {
+  const s = await chrome.storage.local.get(["welcomed", "lanServer", "lanUrl"]);
+  if (s.lanServer) currentServer = s.lanServer;
+  if (s.lanUrl) lanUrl = s.lanUrl;
+  if (s.welcomed) setWelcome(false);
+  await popupConnect();
+})();
 refreshState();

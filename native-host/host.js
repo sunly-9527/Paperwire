@@ -77,6 +77,17 @@ function isMobile(ua) {
   const low = (ua || "").toLowerCase();
   return low.includes("iphone") || low.includes("ipad") || low.includes("android") || low.includes("mobile") || low.includes("ipod");
 }
+// 同一台机器可能同时开着弹窗、侧栏、全屏窗口，甚至手机上开两个标签页 ——
+// 它们是同一个"设备"的多条连接，不能各算一台。用「来源地址 + 是否移动端」做身份。
+function deviceKey(remoteAddress, mobile) {
+  let ip = (remoteAddress || "").replace(/^::ffff:/, "");
+  if (ip === "::1") ip = "127.0.0.1"; // 同一条回环，IPv4/IPv6 别算成两台
+  // 本机有两条路可走：插件探测走 127.0.0.1，有时又按缓存的 lanUrl 走 192.168.x.x。
+  // 两条来源地址不同，同一台机器就在设备列表里变成两台（都是「Mac」）。
+  // 把本机地址统一归一成 self。
+  if (ip === "127.0.0.1" || ip === getLocalIp()) ip = "self";
+  return `${mobile ? "m" : "p"}:${ip}`;
+}
 function nowTs() { return Date.now() / 1000; }
 function genId(n = 8) {
   const c = "0123456789abcdef";
@@ -107,8 +118,28 @@ const history = new HistoryStore();
 
 // ─── 连接管理 ──────────────────────────────────────────────────────────
 const wsClients = new Set();
+// 轻量访问日志：插件"点了没反应"这类问题，光看服务是否活着判断不了，
+// 需要知道那一刻究竟有没有界面连上来。只记连接建立/断开，不记内容。
+const ACCESS_LOG = path.join(DATA_DIR, "access.log");
+function accessLog(msg) {
+  try {
+    if (fs.existsSync(ACCESS_LOG) && fs.statSync(ACCESS_LOG).size > 128 * 1024) fs.unlinkSync(ACCESS_LOG);
+    const d = new Date(), p2 = (n) => String(n).padStart(2, "0");
+    const ts = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+    fs.appendFileSync(ACCESS_LOG, `[${ts}] ${msg}\n`);
+  } catch {}
+}
+// 一台设备可能有多个页面连着（弹窗 + 全屏 + 侧栏）。按设备聚合，
+// 设备列表里只出现一次；id/名字/是否移动端在设备内共享。
+// pages 记录当前有几条页面连接，最后一个断开才算设备离开。
+// 断开后先留 60 秒（LEAVE_GRACE_MS）：关掉插件面板再打开是常态，
+// 每次都在聊天里刷一条「加入/离开」既吵，也会让设备 id 一直变。
+const LEAVE_GRACE_MS = Number(process.env.LANTANSFER_LEAVE_GRACE_MS || 60_000);
+const deviceRegistry = new Map(); // deviceKey -> { id, name, mobile, pages, _leaveTimer }
 function devicesList() {
-  return Array.from(wsClients).map((ws) => ({ id: ws._id, name: ws._name, mobile: ws._mobile }));
+  return [...deviceRegistry.values()]
+    .filter((d) => d.pages > 0)
+    .map((d) => ({ id: d.id, name: d.name, mobile: d.mobile }));
 }
 function broadcast(obj, exclude) {
   const text = JSON.stringify(obj);
@@ -191,16 +222,32 @@ function decodeFrames(buffer) {
 }
 
 // ─── Native Messaging 桥 ───────────────────────────────────────────────
-// 只有当 stdin 是 pipe（Chrome 调起）且未显式禁用时才启用；
-// 独立调试时走 stderr 日志、stdout 保持干净。
-const IS_NATIVE_HOST = !process.stdin.isTTY && process.env.CHROME_NATIVE_HOST !== "0";
+// 只有「stdin 是一条管道」（Chrome 用 pipe 调起）时才启用；
+// 用 isFIFO 判断而不是 !isTTY —— launchd / nohup 下 stdin 是 /dev/null（字符设备，
+// 不是 TTY 但不是管道），否则常驻模式下会误以为自己在跟 Chrome 说话、并因 stdin
+// 立即 EOF 而自杀。独立调试时走 stderr 日志、stdout 保持干净。
+function detectNativeHost() {
+  if (process.env.CHROME_NATIVE_HOST === "0") return false;
+  try {
+    const fd = fs.fstatSync(0);
+    return fd.isFIFO() || fd.isSocket();
+  } catch {
+    return false;
+  }
+}
+const IS_NATIVE_HOST = detectNativeHost();
 let nativeBuffer = Buffer.alloc(0);
+// Chrome 关掉管道后继续往 stdout 写会触发 EPIPE。这是异步 'error' 事件，
+// try/catch 抓不到，会直接把整个进程崩掉（现象：服务刚被拉起就消失）。
+// 用一个标志位彻底关掉这条通道，服务本体继续跑。
+let chromeBroken = false;
+process.stdout.on("error", () => { chromeBroken = true; });
 function sendToChrome(obj) {
-  if (!IS_NATIVE_HOST) return;
+  if (!IS_NATIVE_HOST || chromeBroken) return;
   const json = Buffer.from(JSON.stringify(obj), "utf8");
   const header = Buffer.alloc(4);
   header.writeUInt32LE(json.length, 0);
-  try { process.stdout.write(Buffer.concat([header, json])); } catch {}
+  try { process.stdout.write(Buffer.concat([header, json])); } catch { chromeBroken = true; }
 }
 process.stdin.on("data", (chunk) => {
   nativeBuffer = Buffer.concat([nativeBuffer, chunk]);
@@ -213,6 +260,41 @@ process.stdin.on("data", (chunk) => {
     try { handleNativeMessage(JSON.parse(msg.toString("utf8"))); } catch {}
   }
 });
+// Chrome 关掉管道不必然意味着"用户不要这个服务了"：
+// MV3 的 Service Worker 空闲 30 秒就会被回收，回收时 Chrome 会断开 Native Messaging
+// 端口 —— 但插件界面还开着、用户还在用。以前这里立刻 exit(0)，
+// 服务就被自身的"清理逻辑"反复杀掉（日志里 01:01:20 连着两次 launch→退出 就是这个）。
+// 现在改成宽限期：期间只要有界面连上 WS 就继续服务，确实没人用了才释放端口。
+const GRACE_MS = Number(process.env.LANTANSFER_GRACE_MS || 90_000);
+let graceTimer = null;
+let chromeGone = false;
+// 排一次"无人使用就退出"的检查。所有可能让 wsClients 归零的地方都要调它，
+// 否则会出现「界面关掉后服务一直留着」的另一种极端。
+function scheduleExit() {
+  if (!IS_NATIVE_HOST || !chromeGone) return;
+  if (wsClients.size > 0 || graceTimer) return;
+  graceTimer = setTimeout(() => {
+    graceTimer = null;
+    if (wsClients.size > 0) return; // 宽限期内又连上了，继续跑
+    console.error(`  Native Host: 宽限期结束，无人使用，退出并释放端口 ${PORT}`);
+    process.exit(0);
+  }, GRACE_MS);
+  graceTimer.unref?.();
+}
+function shutdownFromChrome(reason) {
+  if (!IS_NATIVE_HOST || chromeGone) return;
+  chromeGone = true;
+  if (wsClients.size > 0) {
+    // SW 被回收，但界面还在用 → 服务留着，等界面断开后再排退出
+    console.error(`  Native Host: Chrome 断开（${reason}），但仍有 ${wsClients.size} 个界面在用，继续服务`);
+    return;
+  }
+  console.error(`  Native Host: Chrome 断开（${reason}），${GRACE_MS / 1000}s 内无界面连接则退出`);
+  scheduleExit();
+}
+process.stdin.on("end", () => shutdownFromChrome("stdin close"));
+process.stdin.on("close", () => shutdownFromChrome("stdin close"));
+process.stdin.on("error", () => shutdownFromChrome("stdin error"));
 function handleNativeMessage(data) {
   if (data.type === "ping") {
     sendToChrome({ type: "pong", ts: nowTs(), lanUrl: lanUrl(PORT), port: PORT, devices: devicesList(), messages: history.length });
@@ -517,7 +599,17 @@ const server = http.createServer(async (req, res) => {
   }
   if (pathname === "/api/status" && req.method === "GET") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    return res.end(JSON.stringify({ ip: getLocalIp(), devices: devicesList(), messages: history.length }));
+    // app 标记用于单实例判断：端口上占位的是不是同一份服务。
+    // 注意：这里不返回本机目录。服务是监听 0.0.0.0 的，同一个 WiFi 下任何人都能
+    // 请求 /api/status —— 把 /Users/xxx/... 暴露给整个局域网毫无必要。
+    return res.end(JSON.stringify({
+      app: "lan-transfer",
+      ip: getLocalIp(),
+      port: PORT,
+      pid: process.pid,
+      devices: devicesList(),
+      messages: history.length,
+    }));
   }
   if (pathname === "/clear" && req.method === "POST") {
     history.clear();
@@ -666,24 +758,49 @@ server.on("upgrade", (req, socket, head) => {
     "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
     `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
   );
+  // 同一台机器开多个页面时，复用同一个设备身份（selfId 一致，
+  // 两边发的消息都会被认为是"我"发的，设备列表也只显示一台）
+  const ua = req.headers["user-agent"] || "";
+  const mobile = isMobile(ua);
+  const devKey = deviceKey(req.socket.remoteAddress, mobile);
+  let dev = deviceRegistry.get(devKey);
+  const isFirstPage = !dev;
+  if (!dev) {
+    dev = { id: genId(6), name: deviceName(ua), mobile, pages: 0, _leaveTimer: null };
+    deviceRegistry.set(devKey, dev);
+  }
+  // 上一轮"离开"还在宽限期里 → 撤掉，这次重连就当同一台设备继续用（不播报加入）
+  if (dev._leaveTimer) { clearTimeout(dev._leaveTimer); dev._leaveTimer = null; }
+  dev.pages += 1;
+
   // 创建伪 WS 对象
   const ws = {
     readyState: 1,
     _socket: socket,
     _buffer: Buffer.alloc(0),
-    _id: genId(6),
-    _name: deviceName(req.headers["user-agent"] || ""),
-    _mobile: isMobile(req.headers["user-agent"] || ""),
+    _id: dev.id,
+    _name: dev.name,
+    _mobile: dev.mobile,
+    _devKey: devKey,
     _closed: false,
   };
   wsClients.add(ws);
+  // 有界面连上来了 → 之前因为 Chrome 断开而排的"退出"计划作废
+  if (graceTimer) {
+    clearTimeout(graceTimer); graceTimer = null;
+    console.error("  Native Host: 界面重新连上，继续提供服务");
+  }
+  accessLog(`ws open ${ws._name}${ws._mobile ? " (mobile)" : ""} pages=${dev.pages}`);
 
   const host = req.headers.host || "";
   const port = host.includes(":") ? host.split(":").pop() : String(PORT);
   const url = `http://${getLocalIp()}:${port}/`;
   wsSend(ws, JSON.stringify({ type: "history", messages: history.all(), devices: devicesList(), selfId: ws._id, selfName: ws._name, isMobile: ws._mobile, lanUrl: url }));
-  broadcast({ type: "presence", event: "join", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() }, ws);
-  sendToChrome({ type: "presence", event: "join", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() });
+  // 只有这台设备的第一个页面才算"加入"；后续再开窗口不重复播报
+  if (isFirstPage) {
+    broadcast({ type: "presence", event: "join", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() }, ws);
+    sendToChrome({ type: "presence", event: "join", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() });
+  }
 
   socket.on("data", (chunk) => {
     ws._buffer = Buffer.concat([ws._buffer, chunk]);
@@ -717,8 +834,24 @@ server.on("upgrade", (req, socket, head) => {
   const cleanup = () => {
     if (ws._closed) return; ws._closed = true;
     wsClients.delete(ws);
-    broadcast({ type: "presence", event: "leave", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() });
-    sendToChrome({ type: "presence", event: "leave", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() });
+    // 只有这台设备的最后一个页面关掉，才算设备离开
+    const dev = deviceRegistry.get(ws._devKey);
+    if (dev && dev.pages > 0) dev.pages -= 1;
+    accessLog(`ws close ${ws._name} pages=${dev ? Math.max(dev.pages, 0) : 0}`);
+    if (!dev || dev.pages > 0) { scheduleExit(); return; }
+    // 关掉面板再打开是常态：先挂起"离开"，宽限期内重连就当作一直在线
+    if (dev._leaveTimer) clearTimeout(dev._leaveTimer);
+    dev._leaveTimer = setTimeout(() => {
+      dev._leaveTimer = null;
+      const d = deviceRegistry.get(ws._devKey);
+      if (!d || d.pages > 0) return;
+      deviceRegistry.delete(ws._devKey);
+      broadcast({ type: "presence", event: "leave", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() });
+      sendToChrome({ type: "presence", event: "leave", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() });
+    }, LEAVE_GRACE_MS);
+    dev._leaveTimer.unref?.();
+    // Chrome 早已断开、这是最后一个界面 → 现在才该释放端口
+    scheduleExit();
   };
   socket.on("close", cleanup);
   socket.on("error", cleanup);
@@ -734,18 +867,54 @@ function onStarted() {
   console.error(`  局域网传输 · Native Host 已启动 http://localhost:${PORT}  ${url}`);
   sendToChrome({ type: "started", port: PORT, lanUrl: url, ip: getLocalIp() });
 }
-server.on("error", (err) => {
-  if (err.code === "EADDRINUSE" && bindAttempts < 20 && !startedSent) {
-    bindAttempts++;
-    PORT++;
-    console.error(`  端口 ${PORT - 1} 已占用，改用 ${PORT}`);
-    server.listen(PORT, "0.0.0.0", onStarted);
-  } else {
+// 看端口上占位的服务是不是「同一份」（返回状态对象则说明是）
+async function isSelfOnPort(port) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: AbortSignal.timeout(700) });
+    if (!r.ok) return null;
+    const st = await r.json();
+    return st && st.app === "lan-transfer" ? st : null;
+  } catch {
+    return null;
+  }
+}
+
+server.on("error", async (err) => {
+  if (err.code !== "EADDRINUSE" || startedSent) {
     console.error(`  Native Host 启动失败: ${err.message}`);
     sendToChrome({ type: "error", message: err.message });
+    return;
+  }
+  // 端口被占：先确认占位的是不是同一份服务（常驻实例 / 上次残留），是就不再起第二份，
+  // 否则两个实例会各持一份内存历史、共写同一个 history.json，消息会互相覆盖。
+  const self = await isSelfOnPort(PORT);
+  if (self) {
+    console.error(`  端口 ${PORT} 上已有同一服务在跑，本进程不重复启动（单实例）`);
+    sendToChrome({
+      type: "started",
+      port: PORT,
+      lanUrl: `http://${self.ip || getLocalIp()}:${PORT}/`,
+      ip: self.ip || getLocalIp(),
+      reused: true,
+    });
+    setTimeout(() => process.exit(0), 400);
+    return;
+  }
+  // 占位者是别的程序 → 顺延端口
+  if (bindAttempts < 20) {
+    bindAttempts++;
+    PORT++;
+    console.error(`  端口 ${PORT - 1} 已被其它程序占用，改用 ${PORT}`);
+    server.listen(PORT, "0.0.0.0", onStarted);
+  } else {
+    console.error("  连续 20 个端口都被占用，放弃启动");
+    sendToChrome({ type: "error", message: "no free port" });
   }
 });
 server.listen(PORT, "0.0.0.0", onStarted);
 
-process.on("SIGTERM", () => process.exit(0));
-process.on("SIGINT", () => process.exit(0));
+// 常驻实例被意外 SIGTERM 时要「非 0 退出」：plist 是 KeepAlive{SuccessfulExit:false}，
+// exit 0 会被 launchd 当作「任务正常完成」，不再拉起 —— 服务就永久消失了。
+// （`setup.js stop` 会先 bootout 注销任务，所以那里不受影响。）
+process.on("SIGTERM", () => process.exit(IS_NATIVE_HOST ? 0 : 1));
+process.on("SIGINT", () => process.exit(IS_NATIVE_HOST ? 0 : 1));

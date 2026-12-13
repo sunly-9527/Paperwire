@@ -7,9 +7,13 @@
 </head>
 <body>
 <header>
-  <div class="status-dot" id="dot"></div>
-  <h1>局域网传输</h1>
-  <span id="device-count" title="点击查看设备列表">0 台</span>
+  <div class="brand">
+    <h1>局域网传输</h1>
+    <div class="brand-sub">
+      <span class="kicker"><i class="status-dot" id="dot"></i>LAN TRANSFER</span>
+      <span id="device-count" title="点击查看设备列表">0 台</span>
+    </div>
+  </div>
   <div class="header-btns">
     <button id="qr-btn">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
@@ -23,28 +27,39 @@
 </header>
 
 <div id="server-bar">
-  <span id="native-status" title="本地服务状态">⚪ 正在连接本地服务…</span>
+  <span id="native-status" title="本地服务状态">正在连接本地服务…</span>
 </div>
 
 <div id="welcome">
   <div class="welcome-icon">
-    <svg width="52" height="52" viewBox="0 0 52 52" fill="none">
-      <rect x="9" y="13" width="23" height="27" rx="4" fill="#3e3417" stroke="#57491f" transform="rotate(-6 20.5 26.5)"/>
-      <g transform="rotate(5 33 25)">
-        <rect x="21" y="11" width="24" height="28" rx="4" fill="#e3a63c"/>
-        <path d="M27 19h12M27 25h12M27 31h7" stroke="#241b07" stroke-width="2" stroke-linecap="round"/>
+    <!-- 记忆点：一张纸条，压一枚歪着的朱红「传」字印 -->
+    <svg width="60" height="60" viewBox="0 0 56 56" fill="none" aria-hidden="true">
+      <rect x="3.5" y="6.5" width="33" height="43" rx="1" fill="var(--paper-hi)" stroke="var(--ink)" stroke-width="1.1"/>
+      <path d="M9 14h22M9 20h22M9 26h15" stroke="var(--rule)" stroke-width="1.3" stroke-linecap="round"/>
+      <g transform="rotate(-7 36 34)">
+        <rect x="23" y="21" width="26" height="26" rx="1.5" fill="var(--seal)"/>
+        <text x="36" y="39.8" text-anchor="middle" font-size="16" font-weight="700"
+              font-family="Songti SC, Source Han Serif SC, serif" fill="var(--paper-hi)">传</text>
       </g>
     </svg>
   </div>
   <h2>局域网传输</h2>
   <p class="welcome-desc">和手机互传文字、图片、文件。<br>消息走你自己的局域网，不经过任何服务器。</p>
-  <div class="welcome-step">
-    <p><b>1</b><span>点下方按钮，启动本机服务</span></p>
-    <p><b>2</b><span>手机扫码，连进同一个局域网</span></p>
-    <p><b>3</b><span>文字、图片、文件直接互传</span></p>
+  <div class="welcome-step" id="welcome-steps">
+    <p><b>01</b><span>点下方按钮，启动本机服务</span></p>
+    <p><b>02</b><span>手机扫码，连进同一个局域网</span></p>
+    <p><b>03</b><span>文字、图片、文件直接互传</span></p>
   </div>
   <button id="welcome-start">启动服务并进入</button>
-  <p class="welcome-tip">服务只在本机运行，数据不出你的网络。</p>
+  <div class="install-box" id="install-box" style="display:none">
+    <p class="install-hint" id="install-hint"></p>
+    <code class="install-cmd" id="install-cmd">node setup.js</code>
+    <div class="btn-row">
+      <button class="ghosty" id="install-copy">复制命令</button>
+      <button id="install-retry">我已装好，重试</button>
+    </div>
+  </div>
+  <p class="welcome-tip" id="welcome-tip">服务只在本机运行，数据不出你的网络。</p>
 </div>
 
 <div id="device-bar"></div>

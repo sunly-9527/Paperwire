@@ -1,59 +1,43 @@
-#!/usr/bin/env bash
-# ─── 一键安装 Native Host ───────────────────────────────────────────────
-# 用法：
-#   ./install.sh mac          # macOS（Google Chrome）
-#   ./install.sh win          # Windows（注册表）
-#   ./install.sh linux        # Linux
-#   ./install.sh mac --id <EXT_ID>   # 指定扩展 ID（不指定则从 Chrome Preferences  guessing）
+#!/bin/bash
+# 兼容入口：真正的安装逻辑已经统一到项目根目录的 setup.js（macOS / Windows / Linux 通用）。
+# 这里保留只是为了老文档里的 `./install.sh mac --id ...` 还能跑。
 #
-# 原理：Chrome 扩展通过 Native Messaging 拉起本地进程提供服务。
-#   macOS:  ~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.lantransfer.host.json
-#   Linux:  ~/.config/google-chrome/NativeMessagingHosts/com.lantransfer.host.json
-#   Windows: 注册表 HKCU\Software\Google\Chrome\NativeMessagingHosts\com.lantransfer.host.json
-set -e
-HERE="$(cd "$(dirname "$0")" && pwd)"
-HOST_NAME="com.lantransfer.host.json"
-EXT_ID="${EXT_ID:-}"
+# 推荐直接执行：
+#   node setup.js
+#   node setup.js status | start | stop | uninstall
+cd "$(dirname "$0")/../.." || exit 1
 
-# 尝试从 Chrome Preferences 推断扩展 ID（unpack 模式也能用）
-detect_ext_id() {
-  if [ -n "$EXT_ID" ]; then echo "$EXT_ID"; return; fi
-  # 从扩展目录 hash 无法反推；返回提示
-  echo "REPLACE_WITH_EXTENSION_ID"
+if ! command -v node >/dev/null 2>&1; then
+  for c in /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
+    [ -x "$c" ] && PATH="$(dirname "$c"):$PATH"
+  done
+fi
+if ! command -v node >/dev/null 2>&1; then
+  NODE_FALLBACK="$(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -V | tail -1)"
+  [ -n "$NODE_FALLBACK" ] && PATH="$(dirname "$NODE_FALLBACK"):$PATH"
+fi
+command -v node >/dev/null 2>&1 || {
+  echo "没找到 node（需要 18+）：https://nodejs.org" >&2
+  exit 1
 }
 
-detect_ext_id() { :; }
-HOST_JS="$HERE/host.js"
-if [ ! -f "$HOST_JS" ]; then echo "host.js not found at $HOST_JS" >&2; exit 1; fi
+# 老参数形式 `install.sh mac --id xxx` → 转成 `setup.js --id xxx`
+args=()
+skip_next=0
+for a in "$@"; do
+  if [ "$skip_next" = "1" ]; then
+    args+=("$a")
+    skip_next=0
+    continue
+  fi
+  case "$a" in
+    mac | macos | linux | windows | win) ;;
+    --id | -i)
+      args+=("--id")
+      skip_next=1
+      ;;
+    *) args+=("$a") ;;
+  esac
+done
 
-install_posix() {
-  local dir="$1"
-  mkdir -p "$dir"
-  cat > "$dir/$HOST_NAME" <<JSON
-{
-  "name": "lan_transfer",
-  "description": "局域网传输 · 插件本机服务",
-  "type": "stdio",
-  "path": "$HOST_JS",
-  "allowed_origins": ["chrome-extension://$EXT_ID"]
-}
-JSON
-  echo "Installed (POSIX): $dir/$HOST_NAME"
-  echo "  EXT_ID must be replaced after installing extension (see README)"
-}
-
-case "$1" in
-  mac)
-    install_posix "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
-    ;;
-  linux)
-    install_posix "$HOME/.config/google-chrome/NativeMessagingHosts"
-    ;;
-  win)
-    echo "Windows: see install-win.ps1"
-    ;;
-  *)
-    echo "Usage: $0 mac|linux|win [--id EXT_ID]"
-    exit 1
-    ;;
-esac
+exec node setup.js "${args[@]}"

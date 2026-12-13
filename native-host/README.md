@@ -17,46 +17,50 @@
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-**效果**：装上插件、点开它，服务就自动起来了，不用手动跑 `python3 server.py`。手机扫二维码连进来，PC 在插件里聊天。
+**效果**：装上插件、点开它，服务就自动起来了，不用手动起服务。手机扫二维码连进来，PC 在插件里聊天。
 
 ## 安装
 
-### 1. 安装扩展（unpack 模式）
-
-`chrome://extensions/` → 开发者模式 → 「加载已解压的扩展程序」→ 选 `../chrome-extension/`。
-记下扩展 ID（如 `abcdefghijklmnopabcdefghijklmnop`）—— 在 `chrome://extensions/` 卡片上能看到。
-
-### 2. 安装 Native Host
+安装逻辑已经统一到项目根目录的 `setup.js`（跨平台，只用 Node 内置模块）。
+**不用记扩展 ID**，脚本会自己从浏览器配置里认出来。
 
 ```bash
-cd native-host
-
-# macOS
-EXT_ID=你的扩展ID ./install.sh mac
-
-# Linux
-EXT_ID=你的扩展ID ./install.sh linux
-
-# Windows（PowerShell，以管理员不需）
-.\install-win.ps1 -ExtensionId 你的扩展ID
+cd ../..            # 回到项目根目录
+node setup.js       # 装清单 + 注册开机自启 + 立即启动
 ```
 
-### 3. 重启 Chrome，点插件图标
+或者双击：macOS `安装并启动.command`，Windows `setup.bat`。
 
-插件会自动通过 `chrome.runtime.connectNative("lan_transfer")` 拉起 `host.js`，
-终端里会看到 `局域网传输 · Native Host 已启动 http://192.168.x.x:8765/`。
-点插件右上角「📷 扫码」或 ⧉ 打开完整窗口，手机扫码进来即可。
+常用：
+
+| 命令 | 作用 |
+|---|---|
+| `node setup.js` | 安装并启动 |
+| `node setup.js start` / `stop` | 启动 / 停止 |
+| `node setup.js status` | 状态与局域网地址 |
+| `node setup.js uninstall` | 卸载清单 / 自启 / 进程 |
+
+老参数形式仍然可用（内部转给 `setup.js`）：`./install.sh mac --id <EXT_ID>`。
+
+### 服务怎么被拉起来的
+
+优先走**常驻**：`setup.js` 注册 macOS LaunchAgent（`~/Library/LaunchAgents/com.lantransfer.host.plist`）
+或 Windows 启动项，登录就自动跑 `host-wrapper.sh`（由它现场找 node 再 exec `host.js`）。
+
+Native Messaging（插件 `connectNative("lan_transfer")`）是**兜底**：插件发现端口上没有服务时才用。
+装了常驻之后，插件只做端口探测，不再依赖浏览器去拉起进程，所以改完代码
+`node setup.js start` 就生效，不用重启浏览器。
 
 ## 目录
 
 ```
 native-host/
 ├── host.js                 # 零依赖 Node 服务（HTTP + WebSocket + 原生协议）
-├── page.html               # 手机端页面（从 server.py 提取，与 Python 版完全一致）
+├── page.html               # 手机端页面（手机浏览器扫码打开）
 ├── package.json
-├── com.lantransfer.host.json  # Native Messaging 清单模板（install.sh 会生成）
-├── install.sh              # macOS/Linux 安装脚本
-├── install-win.ps1         # Windows 安装脚本
+├── host-wrapper.sh         # 清单入口：找 node 并 exec host.js（macOS / Linux）
+├── host-launcher.cmd       # 清单入口（Windows）
+├── install.sh              # 兼容入口 → 转给根目录 setup.js
 ├── uploads/                # 运行时上传的文件（自动创建）
 └── data/history.json       # 运行时历史记录（自动创建）
 ```
@@ -70,11 +74,17 @@ CHROME_NATIVE_HOST=0 node host.js --port 8765
 
 ## 故障排查
 
-- **扩展连不上 / 扫码打不开**：检查 `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.lantransfer.host.json`（Win 注册表 `HKCU\Software\Google\Chrome\NativeMessagingHosts`）里 `allowed_origins` 是否填对扩展 ID。
-- **端口被占用**：改 `--port` 或杀掉旧进程。
-- **Node 未装**：`node -v` 需 >= 18；Windows 需把 `node.exe` 放 PATH 或改 `com.lantransfer.host.json` 的 `path` 为完整路径。
+- **插件报 `ws://127.0.0.1:8765/ws` ERR_CONNECTION_REFUSED**：服务没在跑。先 `node setup.js status`；
+  起不来就 `node setup.js start`，日志在 `native-host/data/service.log`。
+- **提示「本地服务未启动」但命令已经跑过**：服务在跑、只是浏览器还没读新清单。完全退出 Chrome（⌘Q）再打开即可，
+  一次性动作。
+- **端口被占用**：`lsof -nP -iTCP:8765` 看是谁；host.js 发现同一服务已在跑会直接复用（单实例），
+  是别的程序则自动顺延到 8766+。
+- **Node 未装**：`node -v` 需 >= 18；`host-wrapper.sh` 会依次找 Homebrew / PATH / nvm 最新版，
+  找不到时在 `data/host-launch.log` 里留原因。
 
-## 与 Python 版的关系
+## 协议
 
-- `host.js` 是 `server.py` 的零依赖 Node 重写：协议（`/ws`、`/upload`、`/files/*`、`/qr`、`/api/status`、`/clear`）、页面（`page.html`）完全兼容，手机端无感知。
-- 若已有 Python 版在跑，可继续用；插件也可以直连它（方式 A）。两者共用同一套 `uploads/` 与 `data/` 约定，文件互通。
+- `host.js` 零依赖，只用 Node 内置模块实现 `/ws`、`/upload`、`/files/*`、`/qr`、`/api/status`、`/clear` 六组接口；
+  `page.html` 由服务端同源提供，手机端不装任何东西。
+- 文件与历史分别落在 `uploads/` 与 `data/`，插件侧与手机页共用同一套约定。

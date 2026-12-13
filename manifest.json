@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "局域网传输 · LAN Transfer",
-  "version": "1.0.13",
+  "version": "1.0.23",
   "description": "PC 与手机互传文本/文件，扫码连接，刷新不丢消息。插件即 PC 端，不依赖其它服务。",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -12,7 +12,8 @@
     "activeTab",
     "clipboardWrite",
     "downloads",
-    "sidePanel"
+    "sidePanel",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "http://*/*",
