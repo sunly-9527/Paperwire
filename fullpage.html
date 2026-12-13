@@ -41,6 +41,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
       扫码
     </button>
+    <button id="share-btn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="1.5"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+      共享
+    </button>
     <button id="clear-btn">清空</button>
   </div>
 </header>
@@ -51,6 +55,21 @@
 
 <div id="device-bar"></div>
 <div id="conn-banner">连接已断开，正在重连…（消息保存在服务端，恢复后不会丢失）</div>
+
+<!-- 屏幕共享舞台：共享者看本地预览，观看者看远端流 -->
+<section id="stage">
+  <div class="stage-head">
+    <span class="live-pill"><i></i>LIVE</span>
+    <span id="stage-title">屏幕共享</span>
+    <span id="stage-meta"></span>
+    <button id="stage-sound" hidden>声音：关</button>
+    <button id="stage-expand" title="放大 / 还原">⤢</button>
+    <button id="stage-stop" hidden>停止共享</button>
+    <button id="stage-exit" hidden>退出观看</button>
+  </div>
+  <div class="stage-body"><video id="stage-video" playsinline muted autoplay></video></div>
+</section>
+
 <div id="messages"></div>
 
 <div id="input-row">

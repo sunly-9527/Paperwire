@@ -49,6 +49,80 @@ const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const MAX_TEXT_LEN = 5000;
 const MAX_HISTORY = 500;
 
+// ─── 访问口令（2.0）──────────────────────────────────────────────────────
+// 服务监听 0.0.0.0：1.x 时代同一个 WiFi 下任何人敲开 8765 就能读聊天记录、
+// 下载 uploads/ 里的文件，2.0 的屏幕共享更等于把桌面直播出去。这里给局域网侧
+// 加一道口令 —— 扫码链接里带 ?k=<token>，页面收下后落 cookie，随后 /ws、
+// /upload、/files/* 自动携带，日常仍然零摩擦。
+//
+// 本机（回环）请求放行：插件自己的页面和 Service Worker 都在本机，而 native
+// messaging 在常驻模式下连不到「正在服务」的那个进程，让插件去取 token 会绕成
+// 死结。回环上额外的护栏是 Origin：网页发起的 fetch 一定带 http(s):// 源，拒掉；
+// 扩展页面（chrome-extension://）与无 Origin 的本机请求放行。
+const TOKEN_FILE = path.join(DATA_DIR, "token");
+
+function readTokenFile() {
+  try {
+    const t = fs.readFileSync(TOKEN_FILE, "utf8").trim();
+    if (/^[a-f0-9]{32}$/.test(t)) return t;
+  } catch {}
+  return "";
+}
+function writeTokenFile(t) {
+  try { fs.writeFileSync(TOKEN_FILE, t, { mode: 0o600 }); } catch {}
+  return t;
+}
+let TOKEN = readTokenFile() || writeTokenFile(crypto.randomBytes(16).toString("hex"));
+
+function rotateToken() {
+  const t = crypto.randomBytes(16).toString("hex");
+  TOKEN = writeTokenFile(t);
+  return TOKEN;
+}
+function cookieToken(req) {
+  const m = (req.headers.cookie || "").match(/(?:^|;\s*)lt=([a-f0-9]{32})/);
+  return m ? m[1] : "";
+}
+function reqToken(req, u) {
+  return (u && u.searchParams.get("k")) || req.headers["x-lan-token"] || cookieToken(req) || "";
+}
+function isLoopback(req) {
+  const a = req.socket.remoteAddress || "";
+  return a === "::1" || a === "127.0.0.1" || a === "::ffff:127.0.0.1";
+}
+function isLocalTrusted(req) {
+  if (!isLoopback(req)) return false;
+  const o = req.headers.origin || "";
+  return !o || o.startsWith("chrome-extension://");
+}
+function authorized(req, u) {
+  if (reqToken(req, u) === TOKEN) return true;
+  return isLocalTrusted(req);
+}
+const SET_TOKEN_COOKIE = () => `lt=${TOKEN}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly`;
+
+const denyHtml = () => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>需要访问口令</title>
+<style>
+  :root{color-scheme:light}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;padding:28px;
+       background:#f2ebdc;color:#1c1913;
+       font:16px/1.75 -apple-system,"PingFang SC",system-ui,sans-serif}
+  .box{max-width:30em}
+  h1{margin:0 0 12px;font:600 19px/1.4 "Songti SC","Source Han Serif SC",serif}
+  .rule{height:1px;background:#d2c6ac;margin:14px 0 18px}
+  p{margin:0 0 10px;color:#443c2f}
+  b{color:#b03a2a}
+  code{font:13px/1.6 ui-monospace,Menlo,monospace;background:#e8dfca;padding:1px 5px;border-radius:2px}
+</style></head><body><div class="box">
+<h1>这个地址需要一个访问口令</h1>
+<div class="rule"></div>
+<p>Paperwire 的服务只接受<b>扫码带来</b>的链接。请在电脑上点开插件，按「扫码」，
+用手机相机扫一次即可。</p>
+<p>如果你是从收藏夹直接打开这个地址，口令已经失效——重新扫一次就好。</p>
+<p style="color:#6b6150;font-size:13.5px">服务地址：<code>${lanUrl(PORT)}</code></p>
+</div></body></html>`;
+
 // ─── 工具 ────────────────────────────────────────────────────────────────
 function getLocalIp() {
   const nets = os.networkInterfaces();
@@ -578,6 +652,71 @@ function buildQrPng(url) {
 }
 
 
+// ─── 屏幕共享（2.0）────────────────────────────────────────────────────
+// 信令走这条 WS，媒体走 WebRTC 直连（同一个局域网里 host candidate 就够，
+// 不需要 STUN/TURN）。服务端只做三件事：单路仲裁（同一时刻只有一个共享者）、
+// 把 offer/answer/ice 定向转发给对端、在起停时广播状态。
+// 它不解析 SDP、不经手媒体，也不把共享状态写进历史（"三小时前有人共享过"
+// 对重放毫无意义）。
+const MAX_RTC_BYTES = 64 * 1024;
+let shareState = null; // { id, sharerId, sharerName, since }
+
+function sharePublic() {
+  if (!shareState) return null;
+  const { id, sharerId, sharerName, since } = shareState;
+  return { id, sharerId, sharerName, since };
+}
+function relayToDevice(devId, obj, exclude) {
+  const text = JSON.stringify(obj);
+  for (const c of wsClients) {
+    if (c === exclude || c._id !== devId) continue;
+    wsSend(c, text);
+  }
+}
+function stopShare(reason) {
+  if (!shareState) return;
+  const s = sharePublic();
+  shareState = null;
+  broadcast({ type: "share", action: "stop", share: s, reason });
+  sendToChrome({ type: "share", action: "stop", share: s, reason });
+  accessLog(`share stop: ${s.sharerName} (${reason})`);
+}
+function handleShareMsg(ws, data) {
+  if (data.type === "share:start") {
+    // 单路：别人正在共享就明确拒绝，不做"顶掉"（那在投屏场景里等于事故）
+    if (shareState && shareState.sharerId !== ws._id) {
+      wsSend(ws, JSON.stringify({ type: "share:reject", reason: "busy", sharerName: shareState.sharerName }));
+      return;
+    }
+    if (!shareState) {
+      shareState = { id: genId(6), sharerId: ws._id, sharerName: ws._name, since: nowTs() };
+      accessLog(`share start: ${ws._name}`);
+      broadcast({ type: "share", action: "start", share: sharePublic() });
+      sendToChrome({ type: "share", action: "start", share: sharePublic() });
+    }
+    wsSend(ws, JSON.stringify({ type: "share:ok", share: sharePublic() }));
+  } else if (data.type === "share:stop") {
+    if (shareState && shareState.sharerId === ws._id) stopShare("manual");
+  }
+}
+function handleRtcMsg(ws, data, bytes) {
+  if (bytes > MAX_RTC_BYTES || !shareState) return;
+  if (data.type === "rtc:want") {
+    // 观看者说"我要看"：转给共享者，由它发 offer（谁发 offer 谁持有媒体）
+    relayToDevice(shareState.sharerId, { type: "rtc:want", from: ws._id, fromName: ws._name }, ws);
+    return;
+  }
+  const to = String(data.to || "");
+  if (!to) return;
+  const fromSharer = ws._id === shareState.sharerId;
+  // 只允许「共享者 ↔ 观看者」这一对之间转发，避免把服务端当任意消息中转站
+  if (!fromSharer && to !== shareState.sharerId) return;
+  const out = { type: data.type, from: ws._id, to };
+  if (typeof data.sdp === "string") out.sdp = data.sdp;
+  if (data.c) out.c = data.c;
+  relayToDevice(to, out, ws);
+}
+
 // ─── HTTP ───────────────────────────────────────────────────────────────
 function mimeOf(name) {
   const ext = path.extname(name).toLowerCase();
@@ -593,8 +732,27 @@ const server = http.createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Headers", "*");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
 
+  // 口令闸门：局域网来的请求必须带 token；本机扩展页面与无 Origin 的本机请求放行。
+  if (!authorized(req, u)) {
+    if (pathname === "/" && req.method === "GET") {
+      res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+      return res.end(denyHtml());
+    }
+    // 探活仍要能"看见有服务"，但不给任何内容 —— 否则端口扫描就能读出设备与消息数。
+    if (pathname === "/api/status") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ app: "lan-transfer", needToken: true }));
+    }
+    res.writeHead(401, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ error: "need token" }));
+  }
+
   if (pathname === "/" && req.method === "GET") {
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Set-Cookie": SET_TOKEN_COOKIE(),
+      "Cache-Control": "no-store",
+    });
     return res.end(PAGE_HTML);
   }
   if (pathname === "/api/status" && req.method === "GET") {
@@ -617,6 +775,20 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     return res.end(JSON.stringify({ ok: true }));
   }
+  // 轮换口令：旧二维码立即作废，所有已连设备断开，需重新扫码。
+  // 这是口令泄漏时唯一的自救手段，所以必须有一条能真正走到的路径 ——
+  // 不能走 native messaging（常驻模式下消息到不了正在服务的进程），只走 HTTP。
+  if (pathname === "/rotate" && req.method === "POST") {
+    rotateToken();
+    for (const client of [...wsClients]) {
+      try { wsSend(client, JSON.stringify({ type: "tokenRotated" })); } catch {}
+      try { client._socket.destroy(); } catch {}
+      wsClients.delete(client);
+    }
+    accessLog("token rotated: 所有连接已断开");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ ok: true }));
+  }
   if (pathname.startsWith("/files/") && req.method === "GET") {
     const name = path.basename(decodeURIComponent(pathname.slice("/files/".length)));
     const fp = path.join(UPLOAD_DIR, name);
@@ -625,7 +797,9 @@ const server = http.createServer(async (req, res) => {
     return fs.createReadStream(fp).pipe(res);
   }
   if (pathname === "/qr" && req.method === "GET") {
-    const target = u.searchParams.get("url") || lanUrl(PORT);
+    // 二维码就是口令的载体：只在服务端生成、固定拼上 ?k=，不再接受外部 url 参数
+    // （旧版允许 ?url= 任意链接，等于给局域网开了个"帮你生成二维码"的免费接口）。
+    const target = `${lanUrl(PORT)}?k=${TOKEN}`;
     try {
       const QRCode = require("qrcode");
       const png = await QRCode.toBuffer(target, { type: "png", width: 300, margin: 2, errorCorrectionLevel: "M" });
@@ -750,6 +924,11 @@ function splitByBoundary(buf, boundary) {
 server.on("upgrade", (req, socket, head) => {
   const u = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   if (u.pathname !== "/ws") { socket.destroy(); return; }
+  if (!authorized(req, u)) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
   const key = req.headers["sec-websocket-key"];
   if (!key) { socket.destroy(); return; }
   const accept = acceptKey(key);
@@ -783,6 +962,7 @@ server.on("upgrade", (req, socket, head) => {
     _mobile: dev.mobile,
     _devKey: devKey,
     _closed: false,
+    _aliveAt: Date.now(),
   };
   wsClients.add(ws);
   // 有界面连上来了 → 之前因为 Chrome 断开而排的"退出"计划作废
@@ -795,7 +975,7 @@ server.on("upgrade", (req, socket, head) => {
   const host = req.headers.host || "";
   const port = host.includes(":") ? host.split(":").pop() : String(PORT);
   const url = `http://${getLocalIp()}:${port}/`;
-  wsSend(ws, JSON.stringify({ type: "history", messages: history.all(), devices: devicesList(), selfId: ws._id, selfName: ws._name, isMobile: ws._mobile, lanUrl: url }));
+  wsSend(ws, JSON.stringify({ type: "history", messages: history.all(), devices: devicesList(), selfId: ws._id, selfName: ws._name, isMobile: ws._mobile, lanUrl: url, share: sharePublic() }));
   // 只有这台设备的第一个页面才算"加入"；后续再开窗口不重复播报
   if (isFirstPage) {
     broadcast({ type: "presence", event: "join", device: { id: ws._id, name: ws._name, mobile: ws._mobile }, devices: devicesList() }, ws);
@@ -803,6 +983,7 @@ server.on("upgrade", (req, socket, head) => {
   }
 
   socket.on("data", (chunk) => {
+    ws._aliveAt = Date.now();
     ws._buffer = Buffer.concat([ws._buffer, chunk]);
     const { frames, rest } = decodeFrames(ws._buffer);
     ws._buffer = rest;
@@ -817,10 +998,13 @@ server.on("upgrade", (req, socket, head) => {
         try { socket.write(pong); } catch {}
         continue;
       }
+      if (f.opcode === 0xA) { ws._aliveAt = Date.now(); continue; } // pong：心跳存活标记
       if (f.opcode === 0x1) { // text
         let data;
         try { data = JSON.parse(f.payload.toString("utf8")); } catch { continue; }
         if (data.type === "ping") { wsSend(ws, JSON.stringify({ type: "pong", ts: nowTs() })); continue; }
+        if (data.type === "share:start" || data.type === "share:stop") { handleShareMsg(ws, data); continue; }
+        if (data.type.startsWith("rtc:")) { handleRtcMsg(ws, data, f.payload.length); continue; }
         if (data.type !== "text") continue;
         const text = String(data.text || "").slice(0, MAX_TEXT_LEN).trim();
         if (!text) continue;
@@ -837,6 +1021,8 @@ server.on("upgrade", (req, socket, head) => {
     // 只有这台设备的最后一个页面关掉，才算设备离开
     const dev = deviceRegistry.get(ws._devKey);
     if (dev && dev.pages > 0) dev.pages -= 1;
+    // 共享者的最后一个页签关掉 = 共享结束（媒体流随页面一起没了，状态不能留在别人屏幕上）
+    if (shareState && shareState.sharerId === ws._id && (!dev || dev.pages === 0)) stopShare("sharer-gone");
     accessLog(`ws close ${ws._name} pages=${dev ? Math.max(dev.pages, 0) : 0}`);
     if (!dev || dev.pages > 0) { scheduleExit(); return; }
     // 关掉面板再打开是常态：先挂起"离开"，宽限期内重连就当作一直在线
@@ -854,7 +1040,9 @@ server.on("upgrade", (req, socket, head) => {
     scheduleExit();
   };
   socket.on("close", cleanup);
+  socket.on("end", cleanup);
   socket.on("error", cleanup);
+  ws._cleanup = cleanup; // 心跳兜底时要能主动收尾（见 startHeartbeat）
 });
 
 // ─── 启动（端口占用自动往后找，避免与 Python server.py 8765 冲突）────
@@ -912,6 +1100,25 @@ server.on("error", async (err) => {
   }
 });
 server.listen(PORT, "0.0.0.0", onStarted);
+
+// ─── 心跳 ────────────────────────────────────────────────────────────────
+// 手机锁屏、切后台、Wi-Fi 掉线时，TCP 可能既不 FIN 也不 RST：'close' 永远不来，
+// 于是 wsClients 里留一条僵尸连接、设备页计数不减。1.x 只影响设备列表好不好看；
+// 2.0 会要命 —— 共享者的僵尸连接让「共享中」永远停不下来，观看者的僵尸连接
+// 让共享者一直以为还有人在看。这里每 25s 发一次 ping，两轮半没有 pong 就主动收尾。
+const HEARTBEAT_MS = 25000;
+const heartbeat = setInterval(() => {
+  const now = Date.now();
+  for (const c of [...wsClients]) {
+    if (now - (c._aliveAt || 0) > HEARTBEAT_MS * 2.5) {
+      try { c._socket.destroy(); } catch {}
+      if (typeof c._cleanup === "function") c._cleanup();
+      continue;
+    }
+    try { c._socket.write(Buffer.from([0x89, 0x00])); } catch {} // ping，浏览器会自动回 pong
+  }
+}, HEARTBEAT_MS);
+heartbeat.unref?.();
 
 // 常驻实例被意外 SIGTERM 时要「非 0 退出」：plist 是 KeepAlive{SuccessfulExit:false}，
 // exit 0 会被 launchd 当作「任务正常完成」，不再拉起 —— 服务就永久消失了。

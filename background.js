@@ -553,7 +553,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       case "getQrUrl": {
         const qrTarget = selfInfo?.lanUrl || nativeStatus.lanUrl || currentServer || "";
-        sendResponse({ url: apiUrl(currentServer || "/", "/qr?url=" + encodeURIComponent(qrTarget)) });
+        sendResponse({ url: apiUrl(currentServer || "/", "/qr") });
         return true;
       }
       case "openFullPage": {

@@ -100,6 +100,10 @@ async function popupConnect() {
     updateConnUi();
     $("native-status").textContent = `已连接 · ${lanUrl || ""}`;
     ws.send(JSON.stringify({ type: "hello", role: "pc", isMobile: false, name: "Chrome 插件（PC）", ua: navigator.userAgent }));
+    // 从弹窗「共享」跳过来时给个指引：采集必须由用户亲手点，不能自动触发
+    if (location.search.includes("share=1")) {
+      toast("点右上角「共享」，选一个窗口或整屏开始投");
+    }
   };
   ws.onmessage = (e) => {
     let data;
@@ -109,11 +113,65 @@ async function popupConnect() {
       msgs.innerHTML = ""; historyMsgs.forEach(renderMsg); renderDevices();
       renderSys(`已连接 · 共 ${historyMsgs.length} 条历史`);
       sendToBg("syncState", { messages: historyMsgs, devices, selfInfo: { id: selfId, name: data.selfName, isMobile: data.isMobile, lanUrl } });
+      // 重连后按服务端状态还原舞台（共享状态不落在历史里）
+      if (data.share && data.share.sharerId !== selfId) joinShare(data.share);
+      else if (!data.share) { if (shareRole === "viewer") teardownViewer(); }
+      else if (data.share.sharerId === selfId && shareRole !== "sharer") teardownSharer();
+    } else if (data.type === "share:ok") {
+      share = data.share; shareRole = "sharer";
+      stageVideo.srcObject = localStream;
+      stageVideo.muted = true;
+      stageVideo.play().catch(() => {});
+      stageShow({ role: "sharer", title: "正在共享你的屏幕", meta: "0 人在看", hasAudio: false });
+      updateStageMeta();
+      devices.filter((d) => d.id !== selfId).slice(0, MAX_VIEWERS).forEach((d) => offerTo(d.id));
+    } else if (data.type === "share:reject") {
+      toast(`${data.sharerName || "对方"} 正在共享，先请对方停止`);
+      teardownSharer();
+    } else if (data.type === "share") {
+      if (data.action === "start" && data.share && data.share.sharerId !== selfId) {
+        joinShare(data.share);
+        renderSys(`${data.share.sharerName} 开始共享屏幕`);
+      } else if (data.action === "stop") {
+        if (shareRole === "viewer") { teardownViewer(); renderSys("屏幕共享已结束"); }
+        else if (shareRole === "sharer") teardownSharer();
+      }
+    } else if (data.type === "rtc:want") {
+      if (shareRole === "sharer") {
+        if (peers.size < MAX_VIEWERS) offerTo(data.from);
+        else wsSendObj({ type: "rtc:bye", to: data.from });
+      }
+    } else if (data.type === "rtc:offer") {
+      const pc = viewerPcEnsure();
+      if (share) share.sharerId = data.from || share.sharerId;
+      (async () => {
+        try {
+          await pc.setRemoteDescription(data.sdp);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          wsSendObj({ type: "rtc:answer", to: data.from, sdp: pc.localDescription });
+        } catch {}
+      })();
+    } else if (data.type === "rtc:answer") {
+      const pc = peers.get(data.from);
+      if (pc) pc.setRemoteDescription(data.sdp).catch(() => {});
+    } else if (data.type === "rtc:ice") {
+      if (!data.c) return;
+      const spc = peers.get(data.from);
+      if (spc) spc.addIceCandidate(data.c).catch(() => {});
+      else if (viewerPc && share && data.from === share.sharerId) {
+        viewerPc.addIceCandidate(data.c).catch(() => {});
+      }
+    } else if (data.type === "rtc:bye") {
+      const pc = peers.get(data.from);
+      if (pc) { try { pc.close(); } catch {} peers.delete(data.from); updateStageMeta(); }
     } else if (data.type === "msg") {
       renderMsg(data.message); historyMsgs.push(data.message);
       sendToBg("syncMessage", { message: data.message });
     } else if (data.type === "presence") {
       devices = data.devices; renderDevices();
+      // 共享中有人新接进来 → 立刻补一条连接，不用等对方喊 want
+      if (data.event === "join" && shareRole === "sharer" && peers.size < MAX_VIEWERS) offerTo(data.device.id);
       renderSys(data.event === "join" ? `设备加入 · ${data.device.name}（共 ${devices.length} 台）` : `设备离开 · ${data.device.name}（共 ${devices.length} 台）`);
       sendToBg("syncDevices", { devices });
     } else if (data.type === "cleared") {
@@ -135,6 +193,170 @@ async function popupConnect() {
   };
   ws.onerror = () => { try { ws.close(); } catch {} };
 }
+
+// ─── 屏幕共享 ────────────────────────────────────────────────────────────
+// getDisplayMedia 要求瞬时用户激活，所以只能由用户在这个页面上亲自点一下 ——
+// 弹窗里"点图标就自动弹选择器"那条路走不通（chrome.tabs.create 之后手势已过期）。
+// 采集到之后：本地预览立刻出画，同时给每台已连接设备建一条 P2P。
+// 同一个局域网内 host candidate 就够，不配 STUN/TURN。
+const MAX_VIEWERS = 4;
+let share = null;          // 当前共享状态（服务端下发）
+let shareRole = null;      // "sharer" | "viewer" | null
+let localStream = null;    // 共享者的采集流
+const peers = new Map();   // devId -> RTCPeerConnection（共享者侧）
+let viewerPc = null;       // 观看者侧（PC 看别人投屏）
+let viewerStream = null;
+
+const stage = $("stage"), stageVideo = $("stage-video");
+
+function wsSendObj(o) {
+  if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(o)); return true; }
+  return false;
+}
+function stageShow(opts) {
+  stage.classList.add("show");
+  $("stage-title").textContent = opts.title;
+  $("stage-meta").textContent = opts.meta || "";
+  $("stage-stop").hidden = opts.role !== "sharer";
+  $("stage-exit").hidden = opts.role !== "viewer";
+  $("stage-sound").hidden = opts.role !== "viewer" || !opts.hasAudio;
+  $("stage-sound").textContent = "声音：关";
+  stageVideo.muted = true;
+}
+function stageHide() {
+  stage.classList.remove("show", "full");
+  stageVideo.srcObject = null;
+}
+
+async function startShare() {
+  if (shareRole === "sharer") { stopShare(); return; }
+  if (share) { toast(`${share.sharerName} 正在共享屏幕`); return; }
+  if (!ws || ws.readyState !== WebSocket.OPEN) { toast("还没连上本地服务"); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 15, max: 30 } },
+      audio: true, // 拿得到就拿（标签页音频稳、整屏系统声音看系统），拿不到静默降级
+    });
+  } catch (err) {
+    if (err && err.name === "NotAllowedError") return; // 用户自己取消的，不提示
+    toast("无法采集屏幕" + (err && err.message ? "：" + err.message : ""));
+    return;
+  }
+  const vt = stream.getVideoTracks()[0];
+  if (vt) {
+    try { vt.contentHint = "detail"; } catch {}
+    vt.onended = () => stopShare(); // Chrome 顶部那条"停止共享"也走这里
+  }
+  localStream = stream;
+  // 先问服务端：单路共享，别人在投的话这里会被拒，不白采一次屏
+  wsSendObj({ type: "share:start" });
+}
+
+function stopShare() {
+  if (shareRole !== "sharer") return;
+  wsSendObj({ type: "share:stop" });
+  teardownSharer();
+}
+
+function teardownSharer() {
+  for (const [, pc] of peers) { try { pc.close(); } catch {} }
+  peers.clear();
+  if (localStream) {
+    localStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+    localStream = null;
+  }
+  share = null; shareRole = null;
+  stageHide();
+}
+
+function peerFor(devId) {
+  let pc = peers.get(devId);
+  if (pc) return pc;
+  pc = new RTCPeerConnection({ iceServers: [] });
+  pc.onicecandidate = (e) => {
+    if (e.candidate) wsSendObj({ type: "rtc:ice", to: devId, c: e.candidate.toJSON() });
+  };
+  pc.onconnectionstatechange = () => {
+    updateStageMeta();
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+      peers.delete(devId);
+      try { pc.close(); } catch {}
+    }
+  };
+  if (localStream) localStream.getTracks().forEach((t) => pc.addTrack(t, localStream));
+  peers.set(devId, pc);
+  return pc;
+}
+
+async function offerTo(devId) {
+  if (!localStream) return;
+  const pc = peerFor(devId);
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  // 4 Mbps 封顶：看代码要清晰，但没必要为了投屏把整个 WiFi 吃掉
+  try {
+    const sender = pc.getSenders().find((s) => s.track && s.track.kind === "video");
+    if (sender) {
+      const p = sender.getParameters();
+      if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = 4000000;
+      p.encodings[0].maxFramerate = 30;
+      await sender.setParameters(p);
+    }
+  } catch {}
+  wsSendObj({ type: "rtc:offer", to: devId, sdp: pc.localDescription });
+}
+
+function updateStageMeta() {
+  if (shareRole !== "sharer") return;
+  const n = [...peers.values()].filter((p) => p.connectionState === "connected").length;
+  $("stage-meta").textContent = `${n} 人在看`;
+}
+
+function joinShare(s) {
+  share = s; shareRole = "viewer";
+  stageShow({ role: "viewer", title: `${s.sharerName} 的屏幕`, meta: "正在连接…", hasAudio: false });
+  viewerPcEnsure();
+  wsSendObj({ type: "rtc:want" });
+}
+function viewerPcEnsure() {
+  if (viewerPc) return viewerPc;
+  const pc = new RTCPeerConnection({ iceServers: [] });
+  pc.ontrack = (e) => {
+    viewerStream = e.streams[0] || new MediaStream([e.track]);
+    stageVideo.srcObject = viewerStream;
+    stageVideo.play().catch(() => {});
+    $("stage-meta").textContent = "";
+    $("stage-sound").hidden = !viewerStream.getAudioTracks().length;
+  };
+  pc.onicecandidate = (e) => {
+    if (e.candidate && share) wsSendObj({ type: "rtc:ice", to: share.sharerId, c: e.candidate.toJSON() });
+  };
+  viewerPc = pc;
+  return pc;
+}
+function teardownViewer() {
+  if (viewerPc) { try { viewerPc.close(); } catch {} viewerPc = null; }
+  viewerStream = null;
+  share = null; shareRole = null;
+  stageHide();
+}
+
+const shareBtn = $("share-btn");
+if (shareBtn) shareBtn.onclick = startShare;
+$("stage-stop").onclick = stopShare;
+$("stage-exit").onclick = () => {
+  if (share) wsSendObj({ type: "rtc:bye", to: share.sharerId });
+  teardownViewer();
+};
+$("stage-expand").onclick = () => stage.classList.toggle("full");
+$("stage-sound").onclick = () => {
+  stageVideo.muted = !stageVideo.muted;
+  $("stage-sound").textContent = "声音：" + (stageVideo.muted ? "关" : "开");
+  if (!stageVideo.muted) stageVideo.play().catch(() => {});
+};
+window.addEventListener("pagehide", () => { if (shareRole === "sharer") wsSendObj({ type: "share:stop" }); });
 
 function toast(t) {
   const el = $("toast");
@@ -328,7 +550,7 @@ $("qr-btn").onclick = async () => {
   if (!lanUrl) await refreshState();
   if (!lanUrl) { toast("未连接（服务还在启动中，请稍后再试）"); return; }
   try {
-    const res = await fetch(`${currentServer || lanUrl}/qr?url=${encodeURIComponent(lanUrl)}`);
+    const res = await fetch(`${currentServer || lanUrl}/qr`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
     $("qr-img").src = URL.createObjectURL(blob);

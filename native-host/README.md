@@ -85,6 +85,31 @@ CHROME_NATIVE_HOST=0 node host.js --port 8765
 
 ## 协议
 
-- `host.js` 零依赖，只用 Node 内置模块实现 `/ws`、`/upload`、`/files/*`、`/qr`、`/api/status`、`/clear` 六组接口；
-  `page.html` 由服务端同源提供，手机端不装任何东西。
+- `host.js` 零依赖，只用 Node 内置模块实现 `/`、`/ws`、`/upload`、`/files/*`、`/qr`、
+  `/api/status`、`/clear`、`/rotate` 八组接口；`page.html` 由服务端同源提供，手机端不装任何东西。
 - 文件与历史分别落在 `uploads/` 与 `data/`，插件侧与手机页共用同一套约定。
+
+### 访问口令（2.0）
+
+- `data/token`：32 位十六进制，首次启动生成、0600、重启不变。二维码就是它的载体：
+  `/qr` 固定生成 `http://<ip>:<port>/?k=<token>`。
+- `GET /?k=<token>` 校验通过后下发 `lt` cookie（一年 / HttpOnly / SameSite=Lax），
+  之后 `/ws`、`/upload`、`/files/*`、`/clear`、`/rotate` 自动携带，不必再拼参数。
+- 回环请求放行（扩展页面与 `setup.js` 都在本机），但**网页来源（`http(s)://` Origin）
+  一律 401** —— 否则任意网站都能 `fetch` 到本机服务。非回环来源没有 token 就 403/401。
+- `POST /rotate` 轮换口令并断开所有连接；CLI 等价命令是 `node setup.js rotate`。
+  密码学上没有"撤销"这回事，轮换就是唯一的自救。
+
+### 屏幕共享的信令
+
+媒体走 WebRTC 直连（`iceServers: []`，局域网 host candidate 足够），WS 只跑信令：
+
+| 消息 | 方向 | 说明 |
+|---|---|---|
+| `share:start` / `share:stop` | 客户端 → 服务端 | 单路仲裁；占用时回 `share:reject{busy}`，成功回 `share:ok` |
+| `share` | 服务端 → 全部 | `{action: "start"|"stop", share:{id,sharerId,sharerName,since}}`，**不落历史** |
+| `rtc:want` | 观看者 → 共享者 | "我要看"，由共享者决定发不发 offer（谁发 offer 谁持有媒体） |
+| `rtc:offer` / `rtc:answer` / `rtc:ice` / `rtc:bye` | 双向定向 | 必须带 `to`；只允许「共享者 ↔ 观看者」这一对之间转发，单帧上限 64KB |
+
+`history` 消息新增 `share` 字段（未共享为 `null`），让刷新 / 重连 / 后接入的设备
+能立刻还原直播条。共享者最后一个页签关掉时，服务端广播 `share stop(reason: sharer-gone)`。

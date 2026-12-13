@@ -408,7 +408,7 @@ $("qr-btn").onclick = async () => {
   if (!lanUrl) { toast("未连接（服务还在启动中，请稍后再试）"); return; }
   // 直接从 popup 页面取 QR，不经过后台（后台的 getQrUrl 可能 currentServer 为空）
   try {
-    const res = await fetch(`${currentServer || lanUrl}/qr?url=${encodeURIComponent(lanUrl)}`);
+    const res = await fetch(`${currentServer || lanUrl}/qr`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
     // 用 blob URL 显示（避免 iframe/CSP 问题）
@@ -426,6 +426,12 @@ document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = () => $(b.
 // ─── 设备 / 清空 ─────────────────────────────────────────────────────
 $("device-count").onclick = () => $("dev-modal").classList.add("show");
 $("open-full").onclick = () => sendToBg("openFullPage");
+// 屏幕共享：采集需要瞬时用户激活，弹窗里点了也保不住手势（弹窗还会失焦关闭），
+// 所以这里只负责把完整窗口打开并带上 ?share=1，由用户在那里亲手点「共享」。
+$("share-btn").onclick = () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL("fullpage.html?share=1") });
+  window.close();
+};
 // 清空
 $("clear-btn").onclick = async () => {
   if (!confirm("确定清空所有人的聊天记录吗？")) return;

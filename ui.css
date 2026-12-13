@@ -175,6 +175,8 @@ h1 {
 .header-btns button:hover::after { transform: scaleX(1); }
 .header-btns svg { width: 13px; height: 13px; stroke-width: 1.6; }
 #open-full { padding: 0 5px; }
+#share-btn { padding: 0 5px; }
+#share-btn::after { display: none; }
 #qr-btn { color: var(--seal); }
 #qr-btn:hover { color: var(--seal-hi); }
 
@@ -388,6 +390,7 @@ h1 {
   header { gap: 6px; padding-left: 10px; padding-right: 10px; }
   h1 { font-size: 16px; }
   #qr-btn { font-size: 0; gap: 0; }     /* 只留图标：省 28px */
+  #share-btn { display: none; }         /* 侧栏宽度下先舍掉共享入口，全屏页里仍可发起 */
 }
 
 /* ── 浮层 / 菜单 / 提示 ─────────────────────────────────────────────
@@ -624,3 +627,58 @@ header      { animation: rise .32s var(--ease) both; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ─── 屏幕共享：舞台 ──────────────────────────────────────────────────────
+   共享者在同一块区域看自己的本地预览（零延迟，所见即所发），
+   其他人看远端流。收起时只占消息区上方一条，不打断聊天；
+   ⤢ 展开后铺满整窗，适合讲代码。 */
+#stage {
+  display: none; flex: none; margin: 0 var(--gutter) 10px;
+  background: var(--paper-hi); border: 1px solid var(--rule);
+  border-radius: var(--r); overflow: hidden; box-shadow: var(--sh-1);
+}
+#stage.show { display: block; }
+.stage-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-bottom: 1px solid var(--rule-soft);
+}
+.live-pill {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  font: 9.5px/1 var(--mono); letter-spacing: .14em;
+  color: var(--paper-hi); background: var(--seal); padding: 3px 5px 2px;
+  border-radius: 1px;
+}
+.live-pill i {
+  width: 4px; height: 4px; border-radius: 50%; background: var(--paper-hi);
+  animation: liveblink 1.7s infinite;
+}
+@keyframes liveblink { 50% { opacity: .3; } }
+#stage-title {
+  flex: 1; min-width: 0; font-size: 13px; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#stage-meta { font: 10.5px/1 var(--mono); color: var(--ink-3); flex: none; }
+.stage-head button {
+  flex: none; font: 12px/1 var(--sans); padding: 6px 9px;
+  color: var(--ink-2); background: transparent;
+  border: 1px solid var(--rule); border-radius: 2px;
+}
+.stage-head button:hover { background: var(--paper-lo); }
+#stage-stop { color: var(--paper-hi); background: var(--seal); border-color: var(--seal); }
+#stage-stop:hover { background: var(--seal-hi); }
+#stage-sound[hidden], #stage-stop[hidden], #stage-exit[hidden] { display: none; }
+.stage-body {
+  display: flex; align-items: center; justify-content: center;
+  background: #17140f; max-height: 46vh;
+}
+#stage-video {
+  display: block; width: 100%; max-height: 46vh;
+  object-fit: contain; background: #17140f;
+}
+#stage.full {
+  position: fixed; inset: 0; z-index: 60; margin: 0;
+  border-radius: 0; background: var(--paper-hi);
+  display: flex; flex-direction: column;
+}
+#stage.full .stage-body { flex: 1; max-height: none; }
+#stage.full #stage-video { max-height: none; height: 100%; }
