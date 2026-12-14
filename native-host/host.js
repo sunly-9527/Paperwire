@@ -659,7 +659,7 @@ function buildQrPng(url) {
 // 它不解析 SDP、不经手媒体，也不把共享状态写进历史（"三小时前有人共享过"
 // 对重放毫无意义）。
 const MAX_RTC_BYTES = 64 * 1024;
-let shareState = null; // { id, sharerId, sharerName, since }
+let shareState = null; // { id, sharerId, sharerName, since, sharerWs }
 
 function sharePublic() {
   if (!shareState) return null;
@@ -689,14 +689,18 @@ function handleShareMsg(ws, data) {
       return;
     }
     if (!shareState) {
-      shareState = { id: genId(6), sharerId: ws._id, sharerName: ws._name, since: nowTs() };
+      shareState = { id: genId(6), sharerId: ws._id, sharerName: ws._name, since: nowTs(), sharerWs: ws };
       accessLog(`share start: ${ws._name}`);
       broadcast({ type: "share", action: "start", share: sharePublic() });
       sendToChrome({ type: "share", action: "start", share: sharePublic() });
+    } else {
+      // 同一设备的另一个页面接手（例如关了共享页又重开）：把归属挪到这条新连接上
+      shareState.sharerWs = ws;
+      shareState.sharerName = ws._name;
     }
     wsSend(ws, JSON.stringify({ type: "share:ok", share: sharePublic() }));
   } else if (data.type === "share:stop") {
-    if (shareState && shareState.sharerId === ws._id) stopShare("manual");
+    if (shareState && (shareState.sharerWs === ws || shareState.sharerId === ws._id)) stopShare("manual");
   }
 }
 const RTC_TYPES = new Set(["rtc:offer", "rtc:answer", "rtc:ice", "rtc:bye"]);
@@ -710,7 +714,7 @@ function handleRtcMsg(ws, data, bytes) {
   if (!RTC_TYPES.has(data.type)) return;
   const to = String(data.to || "");
   if (!to) return;
-  const fromSharer = ws._id === shareState.sharerId;
+  const fromSharer = ws === shareState.sharerWs;
   // 只允许「共享者 ↔ 观看者」这一对之间转发，避免把服务端当任意消息中转站
   if (!fromSharer && to !== shareState.sharerId) return;
   const out = { type: data.type, from: ws._id, to };
@@ -1037,8 +1041,10 @@ server.on("upgrade", (req, socket, head) => {
     // 只有这台设备的最后一个页面关掉，才算设备离开
     const dev = deviceRegistry.get(ws._devKey);
     if (dev && dev.pages > 0) dev.pages -= 1;
-    // 共享者的最后一个页签关掉 = 共享结束（媒体流随页面一起没了，状态不能留在别人屏幕上）
-    if (shareState && shareState.sharerId === ws._id && (!dev || dev.pages === 0)) stopShare("sharer-gone");
+    // 共享者的那条连接关掉 = 共享结束（媒体流随页面一起没了，状态不能留在别人屏幕上）。
+    // 必须按「持有共享的那条 socket」判定，不能按设备页数：插件后台常驻一条 WS，
+    // 共享页关掉后设备 pages 仍 > 0，按设备判会让状态永远挂着，别人再发就永远是 busy。
+    if (shareState && shareState.sharerWs === ws) stopShare("sharer-gone");
     accessLog(`ws close ${ws._name} pages=${dev ? Math.max(dev.pages, 0) : 0}`);
     if (!dev || dev.pages > 0) { scheduleExit(); return; }
     // 关掉面板再打开是常态：先挂起"离开"，宽限期内重连就当作一直在线
