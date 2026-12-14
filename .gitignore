@@ -5,3 +5,6 @@ node_modules/
 uploads/
 data/
 *.log
+
+# 本地工具产物（会话记录、记忆、预览缓存）
+.workbuddy/

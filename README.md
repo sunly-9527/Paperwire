@@ -1,87 +1,82 @@
-# 局域网传输 · Chrome 插件（插件即 PC 端 + 本机服务）
+# 局域网传输 — PC ⇄ 手机互传文本 / 文件
 
-> **设计**：装上插件、点开它，服务就起来了，**不用手动跑任何后端**。手机扫码连进来互传。
->
-> 技术原理：浏览器本身不能监听端口，所以插件通过 **Chrome Native Messaging** 拉起本机的 Node 进程（`native-host/host.js`）提供 LAN 服务 —— 这是 Chrome 扩展官方提供的「本地服务」机制。
+在同一 WiFi 下，PC 与手机浏览器之间实时互传文本和文件，刷新、断线重连都不丢消息。
 
-## 目录
+## 推荐用法：Chrome 插件（Mac / Windows 通用）
 
-```
-chrome-extension/               # Chrome 插件（PC 端）
-├── manifest.json
-├── background.js               # 插件后台（Native Host 桥接 + WS 客户端）
-├── popup.html / popup.js       # 工具栏常驻弹窗
-├── fullpage.html / fullpage.js # ⧉ 打开的完整窗口
-├── content.js                  # 任意页面右键发送
-├── icons/
-└── native-host/                # 插件的本地服务（零依赖 Node）
-    ├── host.js                 # HTTP + WebSocket 服务（插件与手机共用）
-    ├── page.html               # 手机端页面（手机浏览器扫码打开）
-    ├── package.json
-    ├── lan_transfer.json
-    ├── host-wrapper.sh           # 找 node 并 exec（Linux/macOS 入口）
-    ├── host-launcher.cmd         # Windows 入口
-    └── README.md
-```
+1. `chrome://extensions/` → 开发者模式 → 「加载已解压的扩展程序」→ 选 `chrome-extension/`
+2. 装一次本机服务，**二选一**（都只需做一次，之后开机自动运行）：
+   - **双击**：macOS 双击项目根目录的 `安装并启动.command`；Windows 双击 `setup.bat`
+   - **一行命令**：在项目根目录执行 `node setup.js`
+3. 回插件，点「我已装好，重试」即可（服务已在跑，不用再重启 Chrome）
 
-## 安装
+`setup.js` 是一件式安装：自动识别扩展 ID、写好各浏览器（Chrome / Edge / Brave / Chromium）的本机服务清单、
+注册开机自启，并立刻把服务跑起来。跨平台，只用 Node 内置模块，无第三方依赖。
 
-### 1. 加载扩展
+日常只用到这几条命令：
 
-`chrome://extensions/` → 开发者模式 → 「加载已解压的扩展程序」→ 选 `chrome-extension/`。
+| 命令 | 作用 |
+|---|---|
+| `node setup.js` | 安装并启动（装过就直接启动） |
+| `node setup.js start` | 只启动服务 |
+| `node setup.js stop` | 停止服务（含注销开机自启） |
+| `node setup.js status` | 看服务在不在跑、局域网地址是多少 |
+| `node setup.js rotate` | 轮换访问口令（旧二维码立即作废，所有设备断开） |
+| `node setup.js uninstall` | 卸载清单 / 自启 / 进程 |
 
-### 2. 装一次本机服务（一次性，二选一）
+> 开机自启没生效（常见于从 IDE 内置终端安装）就双击 `开机自启.command`：
+> 它在「终端」App 里执行，只做 launchd 注册 + 验证，不会动正在跑的服务。
+> 完整改动记录见 [CHANGELOG.md](CHANGELOG.md)。
 
-```bash
-# 在项目根目录
-node setup.js
-```
+> 服务常驻在本机（`http://127.0.0.1:8765`），插件和手机浏览器都只是连它。
+> **关掉插件面板、切走页面、关掉整个 Chrome，都不会影响它**——进程活着就一直是「已连接」。
+> 只有在「服务没在跑、又没注册开机自启」时，才需要**完全退出 Chrome（⌘Q）** 让浏览器重新读一次清单；
+> 平时改完代码只要 `node setup.js start`，不用碰浏览器。
 
-或者在 Finder / 资源管理器里直接双击：macOS `安装并启动.command`，Windows `setup.bat`。
+> 服务真的在常驻吗？一条命令看清楚：
+> ```bash
+> launchctl print gui/$(id -u)/com.lantransfer.host | grep -E "state|pid"
+> ```
+> `state = running` 才算生效；若显示 `已注册但常驻进程没在跑`，跑一次 `node setup.js start` 让它接管。
 
-`setup.js` 会做完所有事，不需要你再填扩展 ID：
+详见 [chrome-extension/README.md](chrome-extension/README.md)。
 
-- 自动识别扩展 ID（读浏览器配置里 `path` 指向本项目的扩展条目）
-- 给已安装的每个 Chromium 系浏览器（Chrome / Edge / Brave / Chromium）写本机服务清单
-- 注册开机自启（macOS LaunchAgent / Windows 启动项），登录即自动运行
-- 立刻启动服务，并打印局域网地址
+## 目录说明
 
-### 3. 回插件点「我已装好，重试」
+- `chrome-extension/` — 插件本体（MV3），加载这个目录即可
+- `chrome-extension/native-host/` — 本机常驻服务（`host.js`，零依赖）
+  - `native-host/uploads/` — 收到的文件（自动创建，不入库）
+  - `native-host/data/history.json` — 聊天记录（自动创建，不入库）
+- `setup.js` — 一件式安装 / 启动 / 停止 / 状态 / 卸载
+- `安装并启动.command`、`开机自启.command`、`setup.bat` — 双击入口（等价于 `node setup.js`）
+- `CHANGELOG.md` — 改动记录
 
-服务常驻在本机 `http://127.0.0.1:8765`，插件只是连它，所以**通常不用重启 Chrome**。
-只有「服务没在跑且没注册开机自启」时，才需要完全退出 Chrome（⌘Q）让浏览器重读一次清单。
+## 使用
 
-之后点「📷 扫码」或 ⧉ 打开完整窗口，手机扫码 `http://<LAN_IP>:8765/` 进来即可。
+- **PC 端**：点浏览器工具栏的插件图标（或 `⌘/Ctrl + Shift + T`），弹窗 / 全屏 / 侧栏三处同源
+- **手机端**：点插件里的「扫码」，用相机或微信扫一下，页面直接在手机浏览器里打开
+- 输入文字按 Enter 发送，Shift+Enter 换行；点附件按钮选文件，或直接把文件拖进窗口
+- 顶栏显示当前接入台数，点开可看设备列表
+- **投屏**：点插件里的「共享」（侧栏宽度不够时会收起，用 ⧉ 打开完整窗口）→ 全屏页右上「共享」→
+  在系统弹窗里选整屏 / 窗口 / 标签页。手机端会出一条 LIVE 直播条，点开进全屏观看。
+  只允许一路共享，最多 4 台设备同时看。
+- **横屏 / 全屏**：手机把机器横过来，画面自动吃满整屏、工具条浮在底部；也可以点「全屏」让浏览器
+  收掉地址栏（Android 生效，iOS 用横屏）。
+- **标记**：手机上点「标记」，直接在画面上圈画，笔画实时同步到 PC 共享者的预览上（可以"指这里"）。
+  支持撤销、清空；共享结束自动擦掉。
 
-### 常用命令
+## 功能说明
 
-| 命令                           | 作用                   |
-| ------------------------------ | ---------------------- |
-| `node setup.js`                | 安装并启动             |
-| `node setup.js start` / `stop` | 启动 / 停止服务        |
-| `node setup.js status`         | 服务状态与局域网地址   |
-| `node setup.js uninstall`      | 卸载清单 / 自启 / 进程 |
+| 功能 | 说明 |
+|---|---|
+| 互传文本 | 支持多行（Shift+Enter 换行），单条上限 5000 字 |
+| 互传文件 | 单文件上限 100MB，支持拖拽 |
+| 屏幕共享 | PC 投屏到手机 / 其它 PC，WebRTC 直连局域网，延迟 <100ms；单路共享、最多 4 端观看，可带声音 |
+| 画面标记 | 手机上圈画重点，实时同步到 PC 共享端（归一化坐标，旋转/全屏重绘不偏移）；撤销 / 清空 |
+| 访问口令 | 局域网请求需带扫码链接里的 token；可 `node setup.js rotate` 一键轮换 |
+| 扫码接入 | 服务端生成二维码，含当前局域网地址，手机扫完即连 |
+| 刷新不丢 | 消息落盘到 `native-host/data/history.json`，刷新 / 断线重连自动补齐 |
+| 离线可用 | 不登录、不上云、不经第三方中转，只在本机与局域网内跑 |
+| 清空记录 | 点「清空」清除所有人记录（已收文件仍留在 `native-host/uploads/`） |
 
-## 功能对照（与网页版一致）
-
-- 互传文本（Enter 发送）/ 文件（📎 / 拖拽）
-- 图片直接内联缩略图，点击全屏看原图
-- 右键消息 → 复制 / 保存图片 / 下载 / 复制链接（微信式）
-- 扫码按钮仅在 PC 端显示，二维码内容是真实 LAN IP
-- 设备状态：顶部计数 + 加入/离开提示，工具栏徽章显示设备数
-- 刷新不丢：Native Host 用 `data/history.json` 落盘 + WS 重连 + 插件本地缓存
-- 多形态界面：工具栏弹窗 / 侧栏（`Ctrl+Shift+L`）/ 完整窗口（⧉）
-
-## 故障排查
-
-| 情况                                    | 检查                                                                                                                                   |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| 插件报 `ws://127.0.0.1:8765` 连接被拒绝 | 服务没在跑：`node setup.js status`；起不来就 `node setup.js start` 并看 `native-host/data/service.log`                                 |
-| 提示「本地服务未启动」但命令跑过了      | 多半是最后一次改清单后没重启过 Chrome。完全退出 Chrome（⌘Q）再打开，让它重读清单                                                       |
-| 端口被占用                              | `node setup.js status` 会显示实际端口；要换端口：`node setup.js --port 9000`                                                           |
-| Node 未装 / 版本太老                    | `node -v` ≥ 18。`host-wrapper.sh` 每次启动会依次找 Homebrew → PATH → nvm 最新版，找不到时把原因写进 `native-host/data/host-launch.log` |
-| 手机连不上                              | 手机与 PC 同一 WiFi；插件二维码里的地址应是 `http://192.168.x.x:8765/`，手动在手机浏览器键入试试                                       |
-
-## 兜底模式
-
-若 Native Host 未安装，插件退化为「手动填服务端地址」模式（可以直连任意符合本协议的 LAN 服务），并在 UI 给出提示。
+> 消息只有点「清空」才会被清除；服务重启后历史仍在，已连接的设备会自动重连补齐。
