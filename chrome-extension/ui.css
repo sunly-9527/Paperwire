@@ -379,6 +379,12 @@ h1 {
   #input-row { gap: 6px; padding-left: 12px; padding-right: 12px; }
   #text { padding: 8px 10px; font-size: 13.5px; }
   #send { padding: 0 13px; font-size: 13px; letter-spacing: .07em; }
+
+  /* 引导页两颗按钮：并排要 211px（82 + 8 + 121）。侧栏 260px 上下时内容区只有 223，
+     210~215 这一段会「差一点翻行」—— 与其在临界点上抖，不如和输入区同一个断点：
+     361 以上并排，以下整列满宽，和上面的命令框对齐。 */
+  #welcome .install-box .btn-row { flex-direction: column; align-items: stretch; }
+  #welcome .install-box .btn-row button { width: 100%; }
 }
 @media (max-width: 300px) {
   .icon-btn { width: 34px; height: 34px; }
@@ -579,7 +585,9 @@ h1 {
 #welcome .install-box button {
   background: var(--seal); color: var(--paper-hi);
   border: 1px solid var(--seal); border-radius: 2px;
-  padding: 10px 18px; font-size: 12.5px; font-weight: 600; letter-spacing: .08em;
+  /* 10/14 而不是 10/18、字距 .04em 而不是 .08em：两颗并排约 200px，
+     侧栏 260px（内容区 232px）也能同排，不必等到弹窗宽度才不拆 */
+  padding: 10px 14px; font-size: 12.5px; font-weight: 600; letter-spacing: .04em;
   cursor: pointer; transition: background .16s, border-color .16s;
 }
 #welcome .install-box button:hover { background: var(--seal-hi); border-color: var(--seal-hi); }
@@ -630,6 +638,14 @@ body.booting #boot { display: flex; }
   0%, 100% { opacity: .18; transform: scale(.8); }
   50%      { opacity: .85; transform: scale(1); }
 }
+
+/* 引导页只干一件事：把它装起来。扫码、共享、全屏、清空此刻全都不可用，
+   「N 台」也没意义 —— 一起收起来，别让一个还没有服务的页面显得处处可点。
+   开屏态也按引导页处理，否则这排按钮会先闪出来再消失。 */
+body.booting .header-btns,
+body.welcoming .header-btns,
+body.booting #device-count,
+body.welcoming #device-count { display: none; }
 
 /* ── 滚动条 ──────────────────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
