@@ -6,12 +6,14 @@ let ws = null, reconnectTimer = null, reconnectDelay = 1000;
 // 引导页显隐：引导态收起聊天区与输入区，让 #welcome 独占剩余高度并可滚动
 let hadOpen = false; // 本页是否成功连上过服务：连上之后永不退回引导页
 function setWelcome(on) {
+  document.body.classList.remove("booting");
   if (on && hadOpen) return;
   $("welcome").style.display = on ? "" : "none";
   document.body.classList.toggle("welcoming", !!on);
   if (!on) document.body.classList.remove("installing");
 }
-setWelcome(true);
+// 开屏先不表态：连上还是没装，等第一次探测回来再落定，别先画一页再翻过去
+document.body.classList.add("booting");
 function absUrl(path) { if (!path || path.startsWith("http")) return path; if (currentServer) return currentServer + path; if (lanUrl) return lanUrl.replace(/\/$/, "") + path; return path; }
 
 // 页面保活端口：background 据此判断还有没有界面开着（全部关闭则停掉本地服务）
@@ -95,7 +97,6 @@ async function popupConnect() {
     hadOpen = true;
     reconnectDelay = 1000;
     cacheServer(currentServer, lanUrl);
-    chrome.storage.local.set({ welcomed: true }).catch(() => {});
     setWelcome(false);
     updateConnUi();
     $("native-status").textContent = `已连接 · ${lanUrl || ""}`;
@@ -697,7 +698,6 @@ async function enterChat(res) {
   if (res?.lanUrl) lanUrl = res.lanUrl;
   if (currentServer) cacheServer(currentServer, lanUrl);
   setWelcome(false);
-  chrome.storage.local.set({ welcomed: true }).catch(() => {});
   await popupConnect();
   refreshState();
 }
@@ -802,12 +802,15 @@ addEventListener("resize", () => {
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 80) + "px";
 });
-// 打开就自动连：优先用上次的地址，连上立刻收掉引导页
+// 打开就自动连：优先用上次的地址，连上立刻收掉开屏态
 (async () => {
-  const s = await chrome.storage.local.get(["welcomed", "lanServer", "lanUrl"]);
-  if (s.lanServer) currentServer = s.lanServer;
+  const s = await chrome.storage.local.get(["lanServer", "lanUrl"]);
   if (s.lanUrl) lanUrl = s.lanUrl;
-  if (s.welcomed) setWelcome(false);
+  if (s.lanServer) {
+    const hit = await probeDirect(300);
+    if (hit) { currentServer = hit.server; lanUrl = hit.lanUrl || lanUrl; }
+    else chrome.storage.local.set({ lanServer: "", lanUrl: "" }).catch(() => {});
+  }
   await popupConnect();
 })();
 refreshState();

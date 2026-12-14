@@ -20,12 +20,18 @@ const msgs = $("messages"), input = $("text"), sendBtn = $("send");
 // 否则 #welcome 参与布局后会和它们抢高度
 let hadOpen = false; // 本页是否成功连上过服务：连上之后永不退回引导页
 function setWelcome(on) {
+  // 一落定（进聊天页 or 进引导页）就结束开屏态
+  document.body.classList.remove("booting");
   if (on && hadOpen) return; // 服务还在跑，只是页面刚打开——别把用户赶回引导页
   $("welcome").style.display = on ? "" : "none";
   document.body.classList.toggle("welcoming", !!on);
   if (!on) document.body.classList.remove("installing");
 }
-setWelcome(true);
+// 开屏先不表态：服务是在跑、还是根本没装，要等第一次探测回来才知道。
+// 以前这里直接 setWelcome(true)（服务好好的也得先闪一下引导页），
+// 而「以前连上过」的标记又让另一种情况反过来——先给聊天页，1 秒后再翻回引导页。
+// 两种翻转都是抢答导致的：没结论之前，两个页面都不该出现。
+document.body.classList.add("booting");
 let selfId = null;
 let selfName = ""; // 稳定的设备名（跨 popup/fullpage 一致）
 let devices = [];
@@ -126,7 +132,6 @@ async function popupConnect() {
     hadOpen = true;
     reconnectDelay = 1000;
     cacheServer(currentServer, lanUrl);
-    chrome.storage.local.set({ welcomed: true }).catch(() => {}); // 连上过就不再从引导页起
     setWelcome(false); // 连上就进聊天页（首次装完服务、第一次打开面板也走这条）
     updateConnUi();
     $("native-status").textContent = `已连接 · ${lanUrl || ""}`;
@@ -488,7 +493,6 @@ async function enterChat(res) {
   if (res?.lanUrl) lanUrl = res.lanUrl;
   if (currentServer) cacheServer(currentServer, lanUrl);
   setWelcome(false);
-  chrome.storage.local.set({ welcomed: true }).catch(() => {});
   await popupConnect();
   refreshState();
 }
@@ -594,13 +598,18 @@ addEventListener("resize", () => {
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 80) + "px";
 });
-// 打开面板就自动连：优先用上次的地址（几十毫秒），连上立刻收掉引导页。
-// 只有「从来没连上过 + 探测失败 + 后台也拉不起来」才停在引导页。
+// 打开面板就自动连：优先用上次的地址（几十毫秒），连上立刻收掉开屏态。
+// 只有「探测不到 + 后台也拉不起来」才停在引导页 —— 在此之前不画任何页面。
 (async () => {
-  const s = await chrome.storage.local.get(["welcomed", "lanServer", "lanUrl"]);
-  if (s.lanServer) currentServer = s.lanServer;
+  const s = await chrome.storage.local.get(["lanServer", "lanUrl"]);
   if (s.lanUrl) lanUrl = s.lanUrl;
-  if (s.welcomed) setWelcome(false);
+  // 缓存地址先快探一次（几十毫秒）：服务还在就直接连 —— 开屏态一闪而过；
+  // 不在了就当场丢掉，别拿着死地址走一轮 1 秒退避，那 1 秒里开屏态只能干等。
+  if (s.lanServer) {
+    const hit = await probeDirect(300);
+    if (hit) { currentServer = hit.server; lanUrl = hit.lanUrl || lanUrl; }
+    else chrome.storage.local.set({ lanServer: "", lanUrl: "" }).catch(() => {});
+  }
   await popupConnect();
   refreshState();
 })();

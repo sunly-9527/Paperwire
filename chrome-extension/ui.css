@@ -556,8 +556,9 @@ h1 {
   color: var(--ink-3); margin-top: 14px;
 }
 
-/* 引导页 · 安装态：宣传语让位给操作区，一行命令是主角 */
-#welcome .install-box { width: 100%; max-width: 330px; margin-bottom: 4px; }
+/* 引导页 · 安装态：宣传语让位给操作区，一行命令是主角
+   宽度必须和聊天区一致（#welcome > * 已经是 100%），这里别再收窄 */
+#welcome .install-box { width: 100%; max-width: var(--welcome-max); margin-bottom: 4px; }
 #welcome .install-hint {
   font-size: 12px; line-height: 1.9; color: var(--ink-2);
   text-align: left; margin-bottom: 10px;
@@ -571,7 +572,10 @@ h1 {
   text-align: left; white-space: pre-wrap; word-break: break-all;
   user-select: all;
 }
-#welcome .install-box .btn-row { display: flex; gap: 8px; justify-content: flex-start; }
+/* 两个按钮：够宽时并排，窄了就让第二个整颗掉到下一行 ——
+   绝不允许把「复制命令」「我已装好，重试」断成两截字 */
+#welcome .install-box .btn-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-start; }
+#welcome .install-box button { white-space: nowrap; flex: 0 0 auto; }
 #welcome .install-box button {
   background: var(--seal); color: var(--paper-hi);
   border: 1px solid var(--seal); border-radius: 2px;
@@ -598,6 +602,34 @@ body.welcoming #device-bar { display: none; }
 body.installing #welcome .welcome-desc { display: none; }
 body.installing #welcome .welcome-icon { transform: scale(.8); transform-origin: left top; margin-bottom: 6px; }
 body.installing #welcome h2 { font-size: 20px; margin-bottom: 14px; }
+
+/* 开屏态：服务在跑还是没装，要等第一次探测回来才知道 ——
+   这段时间两个页面都不画，只留一句「正在连接」。
+   以前是抢答：先画引导页或先画聊天页，然后 1 秒后又翻过去，观感像出故障。 */
+body.booting { min-height: 520px; }
+body.booting #welcome,
+body.booting #messages,
+body.booting #input-row,
+body.booting #conn-banner,
+body.booting #device-bar,
+body.booting #server-bar { display: none; }
+#boot {
+  display: none;
+  flex: 1; min-height: 0;
+  align-items: center; justify-content: center; gap: 9px;
+  font-family: var(--mono); font-size: 10px;
+  letter-spacing: .14em; color: var(--ink-3);
+}
+body.booting #boot { display: flex; }
+#boot i {
+  width: 5px; height: 5px; border-radius: 1px;
+  background: var(--seal); opacity: .35;
+  animation: bootPulse 1.15s var(--ease) infinite;
+}
+@keyframes bootPulse {
+  0%, 100% { opacity: .18; transform: scale(.8); }
+  50%      { opacity: .85; transform: scale(1); }
+}
 
 /* ── 滚动条 ──────────────────────────────────────────────────────── */
 ::-webkit-scrollbar { width: 9px; height: 9px; }
