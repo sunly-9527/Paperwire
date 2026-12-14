@@ -576,12 +576,25 @@ function shareTeardown() {
   shareBar.hidden = true; shareView.hidden = true;
   clearInterval($('share-thumb')._t);
   if (sharePc) { try { sharePc.close(); } catch (e) {} sharePc = null; }
+  shareIceQueue = [];
   shareStream = null;
   shareVideo.srcObject = null;
 }
 function shareWant(id) {
   sharerId = id;
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'rtc:want' }));
+}
+let shareIceQueue = [];
+function shareAddIce(c) {
+  if (!c) return;
+  // ICE 可能先于 offer 到达；此时 addIceCandidate 会抛错并丢候选，先排队
+  if (!sharePc || !sharePc.remoteDescription) { shareIceQueue.push(c); return; }
+  sharePc.addIceCandidate(c).catch(() => {});
+}
+function shareFlushIce() {
+  if (!sharePc || !shareIceQueue.length) return;
+  const q = shareIceQueue; shareIceQueue = [];
+  q.forEach((c) => sharePc.addIceCandidate(c).catch(() => {}));
 }
 function sharePcEnsure() {
   if (sharePc) return sharePc;
@@ -611,8 +624,10 @@ function shareThumbLoop() {
 async function shareOnOffer(msg) {
   sharerId = msg.from || sharerId;
   const pc = sharePcEnsure();
+  if (pc.signalingState !== 'stable') return; // 重复 offer
   try {
     await pc.setRemoteDescription(msg.sdp);
+    shareFlushIce();
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     if (ws && ws.readyState === 1) {
@@ -676,7 +691,7 @@ function connect() {
     } else if (data.type === 'rtc:offer') {
       shareOnOffer(data);
     } else if (data.type === 'rtc:ice') {
-      if (sharePc && data.c) sharePc.addIceCandidate(data.c).catch(() => {});
+      if (data.c) shareAddIce(data.c);
     } else if (data.type === 'rtc:bye') {
       shareTeardown();
     } else if (data.type === 'tokenRotated') {

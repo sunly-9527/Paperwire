@@ -144,9 +144,11 @@ async function popupConnect() {
     } else if (data.type === "rtc:offer") {
       const pc = viewerPcEnsure();
       if (share) share.sharerId = data.from || share.sharerId;
+      if (pc.signalingState !== "stable") return; // 重复 offer，忽略
       (async () => {
         try {
           await pc.setRemoteDescription(data.sdp);
+          flushIce(pc);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           wsSendObj({ type: "rtc:answer", to: data.from, sdp: pc.localDescription });
@@ -154,14 +156,12 @@ async function popupConnect() {
       })();
     } else if (data.type === "rtc:answer") {
       const pc = peers.get(data.from);
-      if (pc) pc.setRemoteDescription(data.sdp).catch(() => {});
+      if (pc) pc.setRemoteDescription(data.sdp).then(() => flushIce(pc)).catch(() => {});
     } else if (data.type === "rtc:ice") {
       if (!data.c) return;
       const spc = peers.get(data.from);
-      if (spc) spc.addIceCandidate(data.c).catch(() => {});
-      else if (viewerPc && share && data.from === share.sharerId) {
-        viewerPc.addIceCandidate(data.c).catch(() => {});
-      }
+      if (spc) addIceSafe(spc, data.c);
+      else if (viewerPc && share && data.from === share.sharerId) addIceSafe(viewerPc, data.c);
     } else if (data.type === "rtc:bye") {
       const pc = peers.get(data.from);
       if (pc) { try { pc.close(); } catch {} peers.delete(data.from); updateStageMeta(); }
@@ -289,9 +289,35 @@ function peerFor(devId) {
   return pc;
 }
 
+// ICE 可能先于 remoteDescription 到达（trickle 是异步的），直接 addIceCandidate 会抛
+// InvalidStateError 并丢掉这条候选 —— 黑屏的另一种常见成因。先存后冲。
+const pendingIce = new WeakMap();
+function addIceSafe(pc, c) {
+  if (!pc || !c) return;
+  if (!pc.remoteDescription) {
+    const q = pendingIce.get(pc) || [];
+    q.push(c);
+    pendingIce.set(pc, q);
+    return;
+  }
+  pc.addIceCandidate(c).catch(() => {});
+}
+function flushIce(pc) {
+  const q = pendingIce.get(pc);
+  if (!q || !q.length) return;
+  pendingIce.delete(pc);
+  q.forEach((c) => pc.addIceCandidate(c).catch(() => {}));
+}
+
 async function offerTo(devId) {
   if (!localStream) return;
   const pc = peerFor(devId);
+  // presence 的 join 和对方的 rtc:want 会几乎同时来，容易对同一条连接发两次 offer。
+  // 第二次 setLocalDescription 在 have-local-offer 状态下会直接抛错，所以重发已生成的那份。
+  if (pc.signalingState !== "stable") {
+    if (pc.localDescription) wsSendObj({ type: "rtc:offer", to: devId, sdp: pc.localDescription });
+    return;
+  }
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   // 4 Mbps 封顶：看代码要清晰，但没必要为了投屏把整个 WiFi 吃掉

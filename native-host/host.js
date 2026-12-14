@@ -699,6 +699,7 @@ function handleShareMsg(ws, data) {
     if (shareState && shareState.sharerId === ws._id) stopShare("manual");
   }
 }
+const RTC_TYPES = new Set(["rtc:offer", "rtc:answer", "rtc:ice", "rtc:bye"]);
 function handleRtcMsg(ws, data, bytes) {
   if (bytes > MAX_RTC_BYTES || !shareState) return;
   if (data.type === "rtc:want") {
@@ -706,14 +707,29 @@ function handleRtcMsg(ws, data, bytes) {
     relayToDevice(shareState.sharerId, { type: "rtc:want", from: ws._id, fromName: ws._name }, ws);
     return;
   }
+  if (!RTC_TYPES.has(data.type)) return;
   const to = String(data.to || "");
   if (!to) return;
   const fromSharer = ws._id === shareState.sharerId;
   // 只允许「共享者 ↔ 观看者」这一对之间转发，避免把服务端当任意消息中转站
   if (!fromSharer && to !== shareState.sharerId) return;
   const out = { type: data.type, from: ws._id, to };
-  if (typeof data.sdp === "string") out.sdp = data.sdp;
-  if (data.c) out.c = data.c;
+  // 注意：JSON.stringify(RTCSessionDescription) 出来的是 {type,sdp} 对象，不是字符串。
+  // 早先只认 string，导致 offer/answer 的 SDP 在服务端被整段丢掉，手机永远停在黑屏。
+  if (typeof data.sdp === "string") out.sdp = { type: data.type === "rtc:answer" ? "answer" : "offer", sdp: data.sdp };
+  else if (data.sdp && typeof data.sdp === "object" && typeof data.sdp.sdp === "string") {
+    out.sdp = { type: data.sdp.type === "answer" ? "answer" : "offer", sdp: data.sdp.sdp };
+  }
+  // ICE 候选同理：候选本身是对象，只挑标准字段转发
+  if (typeof data.c === "string") out.c = { candidate: data.c };
+  else if (data.c && typeof data.c === "object" && typeof data.c.candidate === "string") {
+    out.c = { candidate: data.c.candidate };
+    if (typeof data.c.sdpMid === "string") out.c.sdpMid = data.c.sdpMid;
+    if (typeof data.c.sdpMLineIndex === "number") out.c.sdpMLineIndex = data.c.sdpMLineIndex;
+    if (typeof data.c.usernameFragment === "string") out.c.usernameFragment = data.c.usernameFragment;
+  }
+  if ((data.type === "rtc:offer" || data.type === "rtc:answer") && !out.sdp) return;
+  if (data.type === "rtc:ice" && !out.c) return;
   relayToDevice(to, out, ws);
 }
 
