@@ -737,6 +737,40 @@ function handleRtcMsg(ws, data, bytes) {
   relayToDevice(to, out, ws);
 }
 
+// 标记（观看端在画面上圈重点，同步给共享者）：坐标一律归一化到 0..1，
+// 服务端只做范围裁剪 + 限流 + 定向转发，不存任何笔画。
+const MAX_INK_BYTES = 8 * 1024;
+function handleInkMsg(ws, data, bytes) {
+  if (bytes > MAX_INK_BYTES || !shareState || !shareState.sharerWs) return;
+  if (ws === shareState.sharerWs) return; // 只接受观看端画的
+  const now = Date.now();
+  const rl = ws._inkRate || (ws._inkRate = { t: now, n: 0 });
+  if (now - rl.t > 1000) { rl.t = now; rl.n = 0; }
+  if (++rl.n > 80) return; // 每秒最多 80 条，正常手写远低于此
+  const to = shareState.sharerWs;
+  if (data.type === "ink:clear") { wsSend(to, JSON.stringify({ type: "ink:clear", from: ws._id })); return; }
+  if (data.type === "ink:undo") {
+    wsSend(to, JSON.stringify({ type: "ink:undo", from: ws._id, sid: String(data.sid || "").slice(0, 24) }));
+    return;
+  }
+  if (data.type !== "ink:stroke") return;
+  const pts = [];
+  if (Array.isArray(data.pts)) {
+    for (const p of data.pts.slice(0, 64)) {
+      if (!Array.isArray(p) || p.length < 2) continue;
+      const x = Number(p[0]), y = Number(p[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      pts.push([Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))]);
+    }
+  }
+  if (!pts.length) return;
+  const color = /^#[0-9a-f]{6}$/i.test(String(data.color || "")) ? data.color : "#e8443a";
+  const w = Math.min(0.02, Math.max(0.002, Number(data.w) || 0.005));
+  wsSend(to, JSON.stringify({
+    type: "ink:stroke", from: ws._id, sid: String(data.sid || "").slice(0, 24), pts, color, w,
+  }));
+}
+
 // ─── HTTP ───────────────────────────────────────────────────────────────
 function mimeOf(name) {
   const ext = path.extname(name).toLowerCase();
@@ -1025,6 +1059,7 @@ server.on("upgrade", (req, socket, head) => {
         if (data.type === "ping") { wsSend(ws, JSON.stringify({ type: "pong", ts: nowTs() })); continue; }
         if (data.type === "share:start" || data.type === "share:stop") { handleShareMsg(ws, data); continue; }
         if (data.type.startsWith("rtc:")) { handleRtcMsg(ws, data, f.payload.length); continue; }
+        if (data.type.startsWith("ink:")) { handleInkMsg(ws, data, f.payload.length); continue; }
         if (data.type !== "text") continue;
         const text = String(data.text || "").slice(0, MAX_TEXT_LEN).trim();
         if (!text) continue;

@@ -165,9 +165,17 @@ async function popupConnect() {
     } else if (data.type === "rtc:bye") {
       const pc = peers.get(data.from);
       if (pc) { try { pc.close(); } catch {} peers.delete(data.from); updateStageMeta(); }
+      // 没人看了就把别人留下的标记擦掉，否则会一直挂在自己的预览上
+      if (shareRole === "sharer" && peers.size === 0) { inkStrokes = []; inkRender(); }
     } else if (data.type === "msg") {
       renderMsg(data.message); historyMsgs.push(data.message);
       sendToBg("syncMessage", { message: data.message });
+    } else if (data.type === "ink:stroke") {
+      inkReceive(data);
+    } else if (data.type === "ink:clear") {
+      inkStrokes = []; inkRender();
+    } else if (data.type === "ink:undo") {
+      inkStrokes = inkStrokes.filter((s) => s.sid !== data.sid); inkRender();
     } else if (data.type === "presence") {
       devices = data.devices; renderDevices();
       // 共享中有人新接进来 → 立刻补一条连接，不用等对方喊 want
@@ -268,6 +276,7 @@ function teardownSharer() {
   }
   share = null; shareRole = null;
   stageHide();
+  inkStrokes = []; inkRender();
 }
 
 function peerFor(devId) {
@@ -367,6 +376,7 @@ function teardownViewer() {
   viewerStream = null;
   share = null; shareRole = null;
   stageHide();
+  inkStrokes = []; inkRender();
 }
 
 const shareBtn = $("share-btn");
@@ -383,6 +393,66 @@ $("stage-sound").onclick = () => {
   if (!stageVideo.muted) stageVideo.play().catch(() => {});
 };
 window.addEventListener("pagehide", () => { if (shareRole === "sharer") wsSendObj({ type: "share:stop" }); });
+
+// ─── 标记层（PC 端渲染手机画过来的笔画）─────────────────────────────────
+// 坐标是归一化到「视频内容区」的，不是元素框 —— 预览用 object-fit: contain，
+// 直接按元素算会整体偏移一个黑边宽。
+const inkCanvas = $("ink-layer");
+let inkStrokes = [];
+function inkRect() {
+  const cw = inkCanvas.clientWidth || 1, ch = inkCanvas.clientHeight || 1;
+  const vw = stageVideo.videoWidth || 16, vh = stageVideo.videoHeight || 9;
+  const s = Math.min(cw / vw, ch / vh);
+  const w = vw * s, h = vh * s;
+  return { x: (cw - w) / 2, y: (ch - h) / 2, w, h, cw, ch };
+}
+function inkPath(ctx, s, r) {
+  if (!s.pts.length) return;
+  ctx.strokeStyle = s.color || "#ff4a38";
+  ctx.lineWidth = Math.max(1.5, (s.w || 0.006) * r.w);
+  ctx.beginPath();
+  for (let i = 0; i < s.pts.length; i++) {
+    const px = r.x + s.pts[i][0] * r.w, py = r.y + s.pts[i][1] * r.h;
+    if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+  }
+  if (s.pts.length === 1) { const p = s.pts[0]; ctx.lineTo(r.x + p[0] * r.w + 0.1, r.y + p[1] * r.h); }
+  ctx.stroke();
+}
+function inkRender() {
+  if (!inkCanvas || !inkCanvas.clientWidth) return;
+  const ctx = inkCanvas.getContext("2d"), r = inkRect();
+  ctx.clearRect(0, 0, r.cw, r.ch);
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  inkStrokes.forEach((s) => inkPath(ctx, s, r));
+}
+function inkResize() {
+  if (!inkCanvas || !inkCanvas.clientWidth) return;
+  const r = inkRect(), dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const w = Math.round(r.cw * dpr), h = Math.round(r.ch * dpr);
+  if (inkCanvas.width !== w || inkCanvas.height !== h) { inkCanvas.width = w; inkCanvas.height = h; }
+  inkCanvas.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+  inkRender();
+}
+function inkReceive(data) {
+  if (!Array.isArray(data.pts) || !data.pts.length) return;
+  let s = inkStrokes.find((x) => x.sid === data.sid);
+  if (!s) {
+    s = { sid: data.sid || "?", pts: [], color: data.color, w: data.w };
+    inkStrokes.push(s);
+    if (inkStrokes.length > 200) inkStrokes.shift();
+  }
+  for (const p of data.pts) {
+    if (!Array.isArray(p) || p.length < 2) continue;
+    const x = Number(p[0]), y = Number(p[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    s.pts.push([Math.min(1, Math.max(0, x)), Math.min(1, Math.max(0, y))]);
+  }
+  inkRender();
+}
+if (inkCanvas) {
+  new ResizeObserver(() => inkResize()).observe(document.querySelector(".stage-body"));
+  stageVideo.addEventListener("loadedmetadata", () => inkResize());
+}
 
 function toast(t) {
   const el = $("toast");
